@@ -77,6 +77,7 @@ _JOIN_ERROR_KEYS = {
     "full": "kill_room_full",
     "rejected": "key_err_rejected",
     "approval_timeout": "key_err_approval_timeout",
+    "blacklisted": "key_err_blacklisted",
 }
 
 # 创建房间时可一键勾选的预设标签

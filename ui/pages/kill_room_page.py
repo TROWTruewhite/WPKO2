@@ -2516,9 +2516,16 @@ class KillRoomView(QWidget):
 
     def open_manage_dialog(self):
         from .kill_room_dialogs import ManageRoomDialog
+        blacklist = []
+        if self._server is not None:
+            try:
+                blacklist = self._server.blacklist
+            except RuntimeError:
+                blacklist = []
         dlg = ManageRoomDialog(
             self, self._room_name, port=self._port, pin=self._pin,
-            seats=self.get_seats_info(), settings=self._room_settings)
+            seats=self.get_seats_info(), settings=self._room_settings,
+            blacklist=blacklist)
         if dlg.exec() != QDialog.Accepted:
             return
         result = dlg.get_result()
@@ -2529,14 +2536,19 @@ class KillRoomView(QWidget):
             self._room_name = new_name
             self._room_label.setText(new_name)
             self._room_label.setToolTip(new_name)
+        new_pin = result.get("pin")
+        if new_pin is not None:
+            self._pin = str(new_pin)
         self._room_settings.update(result.get("settings") or {})
+        new_blacklist = result.get("blacklist")
         for seat in result.get("kicked") or []:
             self.kick_seat(int(seat))
         self._apply_room_settings()
         if self._server is not None:
             self._server.update_room_state(
                 name=self._room_name, settings=self._room_settings,
-                board=self._board, tags=self._room_tags)
+                board=self._board, tags=self._room_tags,
+                pin=self._pin, blacklist=new_blacklist)
             for seat in result.get("kicked") or []:
                 self._server.kick_seat(int(seat))
         self.toastRequested.emit(tr("kill_manage_saved"))

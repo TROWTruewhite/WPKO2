@@ -126,19 +126,28 @@ def _board_rule_lines(board):
 
 # ==================== 管理房间 ====================
 class ManageRoomDialog(_ModalOverlay):
-    """房间管理：房间名、房间设置、玩家列表与踢出"""
+    """房间管理：房间名 / PIN、房间设置、玩家列表（踢出 / 拉黑）、黑名单"""
 
     SETTING_ITEMS = ROOM_SETTING_ITEMS
 
     def __init__(self, parent, room_name, port=0, pin="", seats=None,
-                 settings=None):
+                 settings=None, blacklist=None):
         self._room_name = str(room_name or "")
         self._port = int(port or 0)
         self._pin = str(pin or "")
         self._seats = list(seats or [])
         self._settings = dict(settings or {})
+        self._blacklist = []
+        for entry in blacklist or []:
+            if isinstance(entry, dict):
+                name = str(entry.get("name") or "").strip()
+                ip = str(entry.get("ip") or "").strip()
+                if name or ip:
+                    self._blacklist.append({"name": name, "ip": ip})
         self._kicked = set()
         self._seat_rows = {}
+        self._bl_host = None
+        self._bl_lay = None
         self._result = None
         super().__init__(parent, card_width=620)
         self._build()
@@ -152,25 +161,38 @@ class ManageRoomDialog(_ModalOverlay):
         title.setStyleSheet(theme.TITLE_QSS)
         lay.addWidget(title)
 
-        info_parts = []
-        if self._port:
-            info_parts.append(tr("kill_manage_port", port=self._port))
-        info_parts.append(tr("kill_manage_pin", pin=(
-            "****" if self._pin else tr("kill_manage_no_pin"))))
-        info_text = " · ".join(info_parts)
-        info = QLabel(info_text)
-        info.setStyleSheet(theme.SUBTLE_QSS)
-        lay.addWidget(info)
+        self._info = QLabel("")
+        self._info.setStyleSheet(theme.SUBTLE_QSS)
+        lay.addWidget(self._info)
+        self._refresh_info()
 
-        # 房间名
+        # 房间名 + PIN（两列排布）
+        form_grid = QGridLayout()
+        form_grid.setContentsMargins(0, 0, 0, 0)
+        form_grid.setHorizontalSpacing(12)
+        form_grid.setVerticalSpacing(6)
         name_label = QLabel(tr("kill_manage_room_name"))
         name_label.setStyleSheet(theme.SECTION_MUTED_QSS)
-        lay.addWidget(name_label)
+        pin_label = QLabel(tr("kill_manage_pin_label"))
+        pin_label.setStyleSheet(theme.SECTION_MUTED_QSS)
+        form_grid.addWidget(name_label, 0, 0)
+        form_grid.addWidget(pin_label, 0, 1)
+
         self._name_edit = QLineEdit(self._room_name)
         self._name_edit.setFixedHeight(38)
         self._name_edit.setMaxLength(32)
         self._name_edit.setStyleSheet(LINE_EDIT_QSS)
-        lay.addWidget(self._name_edit)
+        self._pin_edit = QLineEdit(self._pin)
+        self._pin_edit.setFixedHeight(38)
+        self._pin_edit.setMaxLength(32)
+        self._pin_edit.setPlaceholderText(tr("key_field_pin_create_ph"))
+        self._pin_edit.setStyleSheet(LINE_EDIT_QSS)
+        self._pin_edit.textChanged.connect(self._refresh_info)
+        form_grid.addWidget(self._name_edit, 1, 0)
+        form_grid.addWidget(self._pin_edit, 1, 1)
+        form_grid.setColumnStretch(0, 3)
+        form_grid.setColumnStretch(1, 2)
+        lay.addLayout(form_grid)
 
         # 房间设置（两列排布，保持弹窗高度适中）
         lay.addWidget(self._section_label(tr("kill_manage_settings")))
@@ -197,7 +219,7 @@ class ManageRoomDialog(_ModalOverlay):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setStyleSheet(SCROLL_STYLE)
-        scroll.setFixedHeight(156)
+        scroll.setFixedHeight(128)
         host = QWidget()
         host.setStyleSheet("background: transparent;")
         hl = QVBoxLayout(host)
@@ -245,13 +267,19 @@ class ManageRoomDialog(_ModalOverlay):
             rl.addWidget(name_lbl, 1)
             rl.addWidget(tag)
             if seat != 1:
+                black_btn = _make_btn(tr("kill_manage_blacklist_add"),
+                                      primary=False, height=30, min_width=54)
+                black_btn.setStyleSheet(theme.SMALL_BTN_QSS)
+                black_btn.clicked.connect(
+                    lambda _=False, s=seat, nm=name: self._blacklist_seat(s, nm))
                 kick_btn = _make_btn(tr("kill_manage_kick"),
-                                     primary=False, height=30, min_width=60)
+                                     primary=False, height=30, min_width=54)
                 kick_btn.setStyleSheet(theme.SMALL_BTN_QSS)
                 kick_btn.clicked.connect(
                     lambda _=False, s=seat: self._kick(s))
+                rl.addWidget(black_btn)
                 rl.addWidget(kick_btn)
-                self._seat_rows[seat] = (row, name, kick_btn)
+                self._seat_rows[seat] = (row, name, kick_btn, black_btn)
             hl.addWidget(row)
 
         if occupied_others == 0:
@@ -265,6 +293,23 @@ class ManageRoomDialog(_ModalOverlay):
         hl.addStretch(1)
         scroll.setWidget(host)
         lay.addWidget(scroll)
+
+        # 黑名单
+        lay.addWidget(self._section_label(tr("kill_manage_blacklist")))
+        bl_scroll = QScrollArea()
+        bl_scroll.setWidgetResizable(True)
+        bl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        bl_scroll.setFrameShape(QFrame.NoFrame)
+        bl_scroll.setStyleSheet(SCROLL_STYLE)
+        bl_scroll.setFixedHeight(78)
+        self._bl_host = QWidget()
+        self._bl_host.setStyleSheet("background: transparent;")
+        self._bl_lay = QVBoxLayout(self._bl_host)
+        self._bl_lay.setContentsMargins(0, 0, 4, 0)
+        self._bl_lay.setSpacing(5)
+        bl_scroll.setWidget(self._bl_host)
+        lay.addWidget(bl_scroll)
+        self._refresh_blacklist()
 
         self._error = QLabel("")
         self._error.setStyleSheet(
@@ -289,19 +334,96 @@ class ManageRoomDialog(_ModalOverlay):
         lbl.setStyleSheet(theme.SECTION_MUTED_QSS)
         return lbl
 
-    def _kick(self, seat):
+    def _refresh_info(self, *_):
+        info_parts = []
+        if self._port:
+            info_parts.append(tr("kill_manage_port", port=self._port))
+        pin_edit = getattr(self, "_pin_edit", None)
+        pin_now = pin_edit.text().strip() if pin_edit is not None else self._pin
+        info_parts.append(tr("kill_manage_pin", pin=(
+            "****" if pin_now else tr("kill_manage_no_pin"))))
+        self._info.setText(" · ".join(info_parts))
+
+    def _remove_seat_row(self, seat, label_text):
         entry = self._seat_rows.pop(seat, None)
         if entry is None:
-            return
-        row, name, btn = entry
-        self._kicked.add(seat)
-        lbl = QLabel(tr("kill_manage_kicked"), row)
+            return False
+        row, _name, kick_btn, black_btn = entry
+        lbl = QLabel(label_text, row)
         lbl.setStyleSheet(
             f"color: {theme.SUBTLE}; font-size: 12px; background: transparent;"
         )
-        btn.setParent(row)
-        btn.deleteLater()
+        for btn in (kick_btn, black_btn):
+            btn.setParent(row)
+            btn.deleteLater()
         row.layout().addWidget(lbl)
+        self._kicked.add(seat)
+        return True
+
+    def _kick(self, seat):
+        self._remove_seat_row(seat, tr("kill_manage_kicked"))
+
+    def _blacklist_seat(self, seat, name):
+        name = str(name or "").strip()
+        if name and not any(
+                e.get("name") == name for e in self._blacklist):
+            self._blacklist.append({"name": name, "ip": ""})
+        self._remove_seat_row(seat, tr("kill_manage_blacklisted"))
+        self._refresh_blacklist()
+
+    def _refresh_blacklist(self):
+        if self._bl_lay is None:
+            return
+        while self._bl_lay.count():
+            item = self._bl_lay.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+        if not self._blacklist:
+            empty = QLabel(tr("kill_manage_blacklist_empty"), self._bl_host)
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setStyleSheet(
+                f"color: {theme.SUBTLE}; font-size: 12px; padding: 14px 0;"
+                " background: transparent;"
+            )
+            self._bl_lay.addWidget(empty)
+            self._bl_lay.addStretch(1)
+            return
+        for entry in list(self._blacklist):
+            row = QFrame(self._bl_host)
+            row.setObjectName("uiListItem")
+            row.setStyleSheet(theme.LIST_ITEM_QSS)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 6, 10, 6)
+            rl.setSpacing(8)
+            name_lbl = QLabel(
+                str(entry.get("name") or tr("key_search_unnamed")), row)
+            name_lbl.setStyleSheet(
+                f"color: {theme.INK}; font-size: 12px; font-weight: 600;"
+                " background: transparent;"
+            )
+            rl.addWidget(name_lbl)
+            ip = str(entry.get("ip") or "")
+            if ip:
+                ip_lbl = QLabel(tr("kill_manage_blacklist_ip", ip=ip), row)
+                ip_lbl.setStyleSheet(theme.SUBTLE_QSS)
+                rl.addWidget(ip_lbl)
+            rl.addStretch(1)
+            rm_btn = _make_btn(tr("kill_manage_blacklist_remove"),
+                               primary=False, height=26, min_width=50)
+            rm_btn.setStyleSheet(theme.SMALL_BTN_QSS)
+            rm_btn.clicked.connect(
+                lambda _=False, e=entry: self._remove_blacklist_entry(e))
+            rl.addWidget(rm_btn)
+            self._bl_lay.addWidget(row)
+        self._bl_lay.addStretch(1)
+
+    def _remove_blacklist_entry(self, entry):
+        try:
+            self._blacklist.remove(entry)
+        except ValueError:
+            pass
+        self._refresh_blacklist()
 
     def _on_save(self):
         name = self._name_edit.text().strip()
@@ -315,8 +437,10 @@ class ManageRoomDialog(_ModalOverlay):
             settings[key] = bool(getattr(self, f"_sw_{key}").isChecked())
         self._result = {
             "room_name": name,
+            "pin": self._pin_edit.text().strip()[:32],
             "settings": settings,
             "kicked": sorted(self._kicked),
+            "blacklist": copy.deepcopy(self._blacklist),
         }
         self.accept()
 

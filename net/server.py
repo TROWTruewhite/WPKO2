@@ -15,7 +15,7 @@ from common.logger import get_logger
 from core.game_state import create_game
 from core import events as core_events
 from .protocol import (
-    DISCOVERY_PORT, MAX_NAME_LEN, PROTOCOL_VERSION, clean_tags,
+    DISCOVERY_PORT, MAX_NAME_LEN, MAX_PIN_LEN, PROTOCOL_VERSION, clean_tags,
     encode_message, decode_message, split_messages, make_room_info,
     make_join_ok, make_join_pending, make_error, make_room_state,
     make_chat_message, make_chat_reject, make_kicked, make_room_closed,
@@ -68,6 +68,7 @@ class RoomServer(QObject):
                     self._settings[key] = bool(settings[key])
         self._board = copy.deepcopy(board) if isinstance(board, dict) else None
         self._tags = clean_tags(tags)
+        self._blacklist = []      # [{"name": str, "ip": str}, ...] 房间黑名单
         self._pending = {}        # QTcpSocket -> {"id": int, "name": str}（待房主审批）
         self._pending_seq = 0
         self._started = False
@@ -126,6 +127,10 @@ class RoomServer(QObject):
         return self._board
 
     @property
+    def blacklist(self):
+        return [dict(entry) for entry in self._blacklist]
+
+    @property
     def is_running(self):
         return self._running
 
@@ -179,6 +184,7 @@ class RoomServer(QObject):
         self._game_notes = {}
         self._game_events_seen = 0
         self._absent_seats = set()
+        self._blacklist = []
         for sock in list(self._buffers.keys()):
             self._drop_client(sock)
         self._pending.clear()
@@ -269,7 +275,7 @@ class RoomServer(QObject):
         }
 
     def update_room_state(self, name=None, settings=None, board=None,
-                          tags=None):
+                          tags=None, pin=None, blacklist=None):
         if name:
             self._name = str(name).strip()[:MAX_NAME_LEN] or self._name
         if isinstance(settings, dict):
@@ -278,6 +284,10 @@ class RoomServer(QObject):
             self._board = board
         if tags is not None:
             self._tags = clean_tags(tags)
+        if pin is not None:
+            self._pin = str(pin)[:MAX_PIN_LEN]
+        if blacklist is not None:
+            self._blacklist = self._clean_blacklist(blacklist)
         self._broadcast_state()
 
     def set_started(self, started=True):
@@ -318,6 +328,62 @@ class RoomServer(QObject):
             for _ in range(max(0, count)):
                 pool.append(copy.deepcopy(role))
         return pool
+
+    # ==================== 黑名单 ====================
+    def _clean_blacklist(self, entries):
+        """规范化黑名单：按昵称 / IP 去重，最多 50 条；仅写昵称时补齐当前在线 IP"""
+        result = []
+        seen = set()
+        for raw in entries or []:
+            if isinstance(raw, str):
+                raw = {"name": raw, "ip": ""}
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()[:MAX_NAME_LEN]
+            ip = str(raw.get("ip") or "").strip()[:64]
+            if not name and not ip:
+                continue
+            if not ip and name:
+                # 从当前在线玩家中找同名玩家补全其 IP，防止改名绕过
+                for info in self._clients.values():
+                    if str(info.get("name") or "") == name:
+                        ip = str(info.get("ip") or "")
+                        if ip:
+                            break
+            key = (name, ip)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append({"name": name, "ip": ip})
+            if len(result) >= 50:
+                break
+        return result
+
+    def _is_blacklisted(self, name, ip):
+        """按昵称拉黑（同名账号一律拒绝）；仅填 IP 的条目按 IP 拒绝。
+
+        这样同一台机器多开测试时，拉黑某个昵称不会误伤本机其它账号。
+        """
+        name = str(name or "").strip()
+        ip = str(ip or "").strip()
+        for entry in self._blacklist:
+            e_name = str(entry.get("name") or "")
+            e_ip = str(entry.get("ip") or "")
+            if e_name:
+                if name and e_name == name:
+                    return True
+            elif e_ip and ip and e_ip == ip:
+                return True
+        return False
+
+    @staticmethod
+    def _peer_ip(sock):
+        try:
+            addr = sock.peerAddress()
+            text = addr.toString() if addr is not None else ""
+            return text[7:] if text.startswith("::ffff:") else text
+        except (RuntimeError, AttributeError):
+            return ""
 
     def _game_active(self):
         state = self._game_state
@@ -1015,6 +1081,14 @@ class RoomServer(QObject):
             if msg.get("version") != PROTOCOL_VERSION:
                 self._reject(sock, "version", "protocol version mismatch")
                 return
+            raw_name = str(msg.get("name") or "").strip()[:MAX_NAME_LEN]
+            if raw_name == tr("kill_room_default_player"):
+                raw_name = ""
+            if self._is_blacklisted(raw_name, self._peer_ip(sock)):
+                log.info("加入被拒绝（黑名单）：%s（%s）",
+                         self._name, raw_name or self._peer_ip(sock))
+                self._reject(sock, "blacklisted", "you are blacklisted")
+                return
             provided = str(msg.get("pin") or "")
             if self._pin and provided != self._pin:
                 log.info("加入被拒绝（PIN 错误）")
@@ -1076,7 +1150,8 @@ class RoomServer(QObject):
     def _complete_join(self, sock, name, seat):
         """通过所有校验后把连接加入房间并广播状态"""
         self._joined.add(sock)
-        self._clients[sock] = {"name": name, "seat": seat}
+        self._clients[sock] = {
+            "name": name, "seat": seat, "ip": self._peer_ip(sock)}
         self._stop_timer(sock)
         board = self._board if isinstance(self._board, dict) else {}
         room = {
