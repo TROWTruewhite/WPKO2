@@ -53,6 +53,7 @@
 | --- | --- |
 | `win.mode` | `parity`（人数劣势判负，默认）/ `side`（屠边：神职或村民全灭）/ `all`（屠城：好人全灭） |
 | `guard_heal_conflict` | `true` 表示同守同救死亡，`false` 表示不死 |
+| `sheriff` | 警长规则：`true` 或 `{"enabled": true, "vote_weight": 1.5}`；启用后首日先进行警长竞选，平票进入 PK 台（仅未上 PK 的玩家投票），仍平票则本局无警长；警长放逐投票按权重计票 |
 | `vote.allow_self_vote` | 是否允许投自己 |
 | `vote.allow_abstain` | 是否允许弃票 |
 | `vote.tie_mode` | `no_exile`（平票无人出局）/ `random`（平票者随机出局）/ `revote`（平票者再投一轮） |
@@ -63,7 +64,7 @@
 
 | 技能 | 参数 |
 | --- | --- |
-| `wolf_kill` | `per_night`(int) 每夜袭击次数；`chat`(bool) 是否夜间交流 |
+| `wolf_kill` | `chat`(bool) 是否夜间交流；`self_kill`(bool) 是否允许自刀（狼人团队每晚固定只能开一刀，额外击杀需要不同技能的狼人） |
 | `wolf_chat` | 无参数（狼人团队交流技能） |
 | `seer_check` | `frequency`：`nightly` / `odd_night` / `even_night` |
 | `witch_heal` | `uses`(int) 解药次数；`first_night_self_heal`(bool) 首夜是否可自救（第 2 夜起一律不可自救） |

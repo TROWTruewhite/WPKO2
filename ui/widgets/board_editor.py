@@ -295,9 +295,13 @@ class BoardEditorDialog(_ModalOverlay):
         result = dialog.get_result()
         if result is None:
             return
-        vote, overrides = result
+        vote, overrides, sheriff = result
         self._vote = normalize_vote_rules({"vote": vote})
         self._role_overrides = overrides
+        if isinstance(sheriff, dict):
+            self._rules_raw["sheriff"] = sheriff
+        elif isinstance(sheriff, bool):
+            self._rules_raw["sheriff"] = {"enabled": sheriff}
         self._update_rules_summary()
 
     # ==================== 小控件 ====================

@@ -32,6 +32,21 @@ DISCOVERY_PORT = 37920
 
 MAX_NAME_LEN = 32
 MAX_PIN_LEN = 32
+MAX_TAGS = 6
+MAX_TAG_LEN = 12
+
+
+def clean_tags(tags):
+    """规范化房间标签：去空、去重、限长、限数量"""
+    result = []
+    for raw in tags or []:
+        text = str(raw or "").strip()[:MAX_TAG_LEN]
+        if not text or text in result:
+            continue
+        result.append(text)
+        if len(result) >= MAX_TAGS:
+            break
+    return result
 
 
 # ==================== 消息编码 / 解码 ====================
@@ -85,7 +100,9 @@ def make_discover(port_min, port_max, nonce=""):
     }
 
 
-def make_room_info(name, port, has_pin, players, nonce=""):
+def make_room_info(name, port, has_pin, players, nonce="",
+                   tags=None, board_name="", allow_mic=True,
+                   allow_free_join=True):
     return {
         "magic": MAGIC,
         "type": "room",
@@ -94,16 +111,107 @@ def make_room_info(name, port, has_pin, players, nonce=""):
         "port": int(port),
         "has_pin": bool(has_pin),
         "players": int(players),
+        "tags": clean_tags(tags),
+        "board": str(board_name or ""),
+        "allow_mic": bool(allow_mic),
+        "allow_free_join": bool(allow_free_join),
         "nonce": nonce,
     }
 
 
-def make_join(pin=""):
+def make_join_pending():
+    return {
+        "magic": MAGIC,
+        "type": "join_pending",
+        "version": PROTOCOL_VERSION,
+    }
+
+
+def make_join(pin="", name=""):
     return {
         "magic": MAGIC,
         "type": "join",
         "version": PROTOCOL_VERSION,
         "pin": pin or "",
+        "name": str(name or "")[:MAX_NAME_LEN],
+    }
+
+
+def make_chat(text, channel="public"):
+    return {
+        "magic": MAGIC,
+        "type": "chat",
+        "version": PROTOCOL_VERSION,
+        "text": str(text or ""),
+        "channel": str(channel or "public"),
+    }
+
+
+def make_vote(choice):
+    return {
+        "magic": MAGIC,
+        "type": "vote",
+        "version": PROTOCOL_VERSION,
+        "choice": int(choice),
+    }
+
+
+def make_game_action(target):
+    return {
+        "magic": MAGIC,
+        "type": "game_action",
+        "version": PROTOCOL_VERSION,
+        "target": None if target is None else int(target),
+    }
+
+
+def make_room_state(room):
+    return {
+        "magic": MAGIC,
+        "type": "room_state",
+        "version": PROTOCOL_VERSION,
+        "room": room if isinstance(room, dict) else {},
+    }
+
+
+def make_chat_message(text, name="", seat=0, system=False, time_text="",
+                      channel="public"):
+    return {
+        "magic": MAGIC,
+        "type": "chat",
+        "version": PROTOCOL_VERSION,
+        "text": str(text or ""),
+        "name": str(name or ""),
+        "seat": int(seat or 0),
+        "system": bool(system),
+        "time": str(time_text or ""),
+        "channel": str(channel or "public"),
+    }
+
+
+def make_chat_reject(code=""):
+    return {
+        "magic": MAGIC,
+        "type": "chat_reject",
+        "version": PROTOCOL_VERSION,
+        "code": str(code or ""),
+    }
+
+
+def make_kicked(reason=""):
+    return {
+        "magic": MAGIC,
+        "type": "kicked",
+        "version": PROTOCOL_VERSION,
+        "reason": str(reason or ""),
+    }
+
+
+def make_room_closed():
+    return {
+        "magic": MAGIC,
+        "type": "room_closed",
+        "version": PROTOCOL_VERSION,
     }
 
 
@@ -117,6 +225,8 @@ def make_join_ok(room):
             "port": int(room.get("port") or 0),
             "has_pin": bool(room.get("has_pin")),
             "players": int(room.get("players") or 0),
+            "tags": clean_tags(room.get("tags")),
+            "board": str(room.get("board") or ""),
         },
     }
 

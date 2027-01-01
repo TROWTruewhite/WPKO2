@@ -11,3 +11,5 @@ config.json
 characters.json
 boards.json
 logs.json
+profiles/
+debug.log

@@ -9,6 +9,8 @@ import os
 
 from PySide6.QtGui import QFontDatabase
 
+from common.paths import data_home
+
 
 # ==================== 窗口尺寸 ====================
 TOPBAR_HEIGHT = 88
@@ -22,7 +24,7 @@ GAP_AROUND_AMP = (BUTTON_MARGIN - AMP_SIZE) // 2
 
 
 # ==================== 路径 ====================
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_BASE_DIR = data_home()
 
 CONFIG_PATH = os.path.join(_BASE_DIR, "config.json")
 CHARACTERS_PATH = os.path.join(_BASE_DIR, "characters.json")
@@ -90,6 +92,7 @@ DEFAULT_BOARDS = [
      "desc": "经典 12 人板子：4 狼人、4 村民、预言家、女巫、猎人、守卫。",
      "stars": 3,
      "tags": ["good_priority"],
+     "rules": {"sheriff": {"enabled": True}},
      "roles": [
          {"name": "狼人", "count": 4},
          {"name": "村民", "count": 4},

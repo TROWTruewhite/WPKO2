@@ -21,7 +21,7 @@ CHARACTER_DEFAULTS = {
 # ==================== 技能参数默认值 ====================
 ABILITY_PARAM_DEFAULTS = {
     "wolf_kill": {
-        "per_night": 1,
+        # 狼人每晚固定一刀（不再提供每晚刀数参数）
         "chat": True,
         "self_kill": True,
     },

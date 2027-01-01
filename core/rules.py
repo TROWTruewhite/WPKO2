@@ -36,6 +36,8 @@ TIE_MODE_REVOTE = "revote"       # 平票者之间再投一轮，仍平票则无
 
 TIE_MODES = (TIE_MODE_NO_EXILE, TIE_MODE_RANDOM, TIE_MODE_REVOTE)
 
+SHERIFF_VOTE_WEIGHT = 1.5
+
 RULE_DEFAULTS = {
     "win": {"mode": WIN_MODE_PARITY},
     "guard_heal_conflict": False,
@@ -44,7 +46,28 @@ RULE_DEFAULTS = {
         "allow_abstain": True,
         "tie_mode": TIE_MODE_NO_EXILE,
     },
+    # 警长：是否启用警长竞选 / 警长投票权重
+    "sheriff": {
+        "enabled": False,
+        "vote_weight": SHERIFF_VOTE_WEIGHT,
+    },
 }
+
+
+def _normalize_sheriff(raw):
+    sheriff = copy.deepcopy(RULE_DEFAULTS["sheriff"])
+    if isinstance(raw, bool):
+        sheriff["enabled"] = raw
+    elif isinstance(raw, dict):
+        if "enabled" in raw:
+            sheriff["enabled"] = bool(raw.get("enabled"))
+        try:
+            w = float(raw.get("vote_weight", SHERIFF_VOTE_WEIGHT))
+            if 0.5 <= w <= 5:
+                sheriff["vote_weight"] = w
+        except (TypeError, ValueError):
+            pass
+    return sheriff
 
 
 def _normalize_vote(raw):
@@ -81,6 +104,9 @@ def normalize_rules(raw):
         if "vote" in raw:
             rules["vote"] = _normalize_vote(raw.get("vote"))
 
+        if "sheriff" in raw:
+            rules["sheriff"] = _normalize_sheriff(raw.get("sheriff"))
+
         # 保留模组自定义的其他规则字段，方便后续扩展
         for k, v in raw.items():
             if k not in rules:
@@ -98,6 +124,14 @@ def get_win_mode(rules):
         elif isinstance(win, str) and win in WIN_MODES:
             return win
     return WIN_MODE_PARITY
+
+
+def get_sheriff_rules(rules):
+    """读警长规则（缺省时回落为未启用）"""
+    sheriff = copy.deepcopy(RULE_DEFAULTS["sheriff"])
+    if isinstance(rules, dict) and "sheriff" in rules:
+        sheriff = _normalize_sheriff(rules.get("sheriff"))
+    return sheriff
 
 
 def get_vote_rules(rules):

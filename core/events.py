@@ -33,12 +33,23 @@ EVENT_PLAYER_DIE = "player_die"
 EVENT_VOTE_CAST = "vote_cast"
 EVENT_VOTE_RESULT = "vote_result"
 
+# 警长竞选
+EVENT_SHERIFF_START = "sheriff_start"
+EVENT_SHERIFF_CANDIDATES = "sheriff_candidates"
+EVENT_SHERIFF_VOTE_START = "sheriff_vote_start"
+EVENT_SHERIFF_VOTE_CAST = "sheriff_vote_cast"
+EVENT_SHERIFF_PK = "sheriff_pk"
+EVENT_SHERIFF_RESULT = "sheriff_result"
+EVENT_SHERIFF_REMOVED = "sheriff_removed"
+
 
 # ==================== 阶段 ====================
 PHASE_NIGHT = "night"
+PHASE_DAY = "day"
 PHASE_HUNTER = "hunter"
 PHASE_SKILL = "skill"
 PHASE_VOTE = "vote"
+PHASE_SHERIFF = "sheriff"
 PHASE_GAME_OVER = "game_over"
 
 

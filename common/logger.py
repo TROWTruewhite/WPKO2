@@ -19,11 +19,10 @@ from datetime import datetime
 
 from PySide6.QtCore import qInstallMessageHandler, QtMsgType
 
+from .paths import data_home
 
-_LOG_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "logs",
-)
+
+_LOG_DIR = os.path.join(data_home(), "logs")
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 _LOG_DATEFMT = "%H:%M:%S"
 

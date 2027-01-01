@@ -297,6 +297,24 @@ def validate_mod(mod):
                     errors.append(
                         f"{where}.vote.tie_mode 无效: {tie}"
                         f"（可选 {'/'.join(TIE_MODES)}）")
+        sheriff = rules.get("sheriff")
+        if sheriff is not None:
+            if isinstance(sheriff, bool):
+                pass
+            elif not isinstance(sheriff, dict):
+                errors.append(f"{where}.sheriff 必须是布尔值或对象")
+            else:
+                if "enabled" in sheriff and not isinstance(
+                        sheriff.get("enabled"), bool):
+                    errors.append(f"{where}.sheriff.enabled 必须是布尔值")
+                if "vote_weight" in sheriff:
+                    try:
+                        w = float(sheriff.get("vote_weight"))
+                        if not (0.5 <= w <= 5):
+                            raise ValueError
+                    except (TypeError, ValueError):
+                        errors.append(
+                            f"{where}.sheriff.vote_weight 必须是 0.5~5 的数字")
 
     _check_rules(mod.get("rules"), "rules")
 
@@ -329,9 +347,13 @@ def validate_mod(mod):
                         continue
                     allowed = ABILITY_PARAM_DEFAULTS.get(ability, {})
                     for pkey in params:
-                        # 兼容旧模组里的女巫解药参数名
-                        legacy = (ability == "witch_heal"
-                                  and pkey == "can_self_heal")
+                        # 兼容旧模组参数名：女巫解药旧字段、狼刀旧的 per_night
+                        legacy = (
+                            (ability == "witch_heal"
+                             and pkey == "can_self_heal")
+                            or (ability == "wolf_kill"
+                                and pkey == "per_night")
+                        )
                         if pkey not in allowed and not legacy:
                             errors.append(
                                 f"boards[{i}].role_overrides.{role_key}."

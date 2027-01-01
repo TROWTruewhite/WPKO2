@@ -142,4 +142,8 @@ class RoomScanner(QThread):
             "port": port,
             "has_pin": bool(msg.get("has_pin")),
             "players": players,
+            "tags": [str(t) for t in (msg.get("tags") or []) if t][:8],
+            "board": str(msg.get("board") or ""),
+            "allow_mic": bool(msg.get("allow_mic", True)),
+            "allow_free_join": bool(msg.get("allow_free_join", True)),
         }

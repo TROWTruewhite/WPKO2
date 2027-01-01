@@ -18,12 +18,12 @@ import threading
 from typing import Any
 
 from common.logger import get_logger
+from common.paths import data_home
 from .models import Account, PROVIDER_EMAIL
 
 log = get_logger(__name__)
 
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_ACCOUNT_PATH = os.path.join(_BASE_DIR, "accounts.json")
+DEFAULT_ACCOUNT_PATH = os.path.join(data_home(), "accounts.json")
 SCHEMA_VERSION = 1
 
 

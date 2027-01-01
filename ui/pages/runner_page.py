@@ -366,30 +366,10 @@ class RunnerPage(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
 
-        left_wrap = QWidget()
-        left_wrap.setStyleSheet("background: transparent;")
-        left_wrap.setMinimumWidth(0)
-        left_wrap.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        left_h = QHBoxLayout(left_wrap)
-        left_h.setContentsMargins(0, 0, 0, 0)
-        left_h.setSpacing(0)
-
-        left_bar = QWidget()
-        left_bar.setFixedWidth(theme.LIST_BAR_WIDTH)
-        left_bar.setStyleSheet("background: transparent;")
-        bar_lay = QVBoxLayout(left_bar)
-        bar_lay.setContentsMargins(8, 12, 8, 12)
-        bar_lay.setSpacing(6)
-        self._btn_filter = ActionIconButton("filter", tr("action_filter"))
-        self._btn_filter.clicked.connect(self._on_filter)
-        bar_lay.addStretch(1)
-        bar_lay.addWidget(self._btn_filter)
-        bar_lay.addStretch(1)
-        left_h.addWidget(left_bar)
-
         left_col = QWidget()
         left_col.setStyleSheet("background: transparent;")
         left_col.setMinimumWidth(0)
+        left_col.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lv = QVBoxLayout(left_col)
         lv.setContentsMargins(*theme.LIST_COL_MARGINS)
         lv.setSpacing(theme.LIST_SPACING)
@@ -401,6 +381,9 @@ class RunnerPage(QWidget):
         title.setStyleSheet(theme.SECTION_QSS)
         title_row.addWidget(title)
         title_row.addStretch(1)
+        self._btn_filter = ActionIconButton("filter", tr("action_filter"))
+        self._btn_filter.clicked.connect(self._on_filter)
+        title_row.addWidget(self._btn_filter)
         lv.addLayout(title_row)
 
         # 记录模式提示 + 退出记录模式按钮
@@ -450,8 +433,7 @@ class RunnerPage(QWidget):
         self._boards_lay.addStretch(1)
         self._boards_scroll.setWidget(self._boards_wrap)
         lv.addWidget(self._boards_scroll, 1)
-        left_h.addWidget(left_col, 1)
-        h.addWidget(left_wrap, 2)
+        h.addWidget(left_col, 2)
 
         divider = QWidget(page)
         divider.setFixedWidth(1)
@@ -1174,6 +1156,16 @@ class RunnerPage(QWidget):
             self._act_title.setText(tr("runner_hunter_title"))
             self._act_sub.setText(tr(
                 "runner_actor_line", seat=actor_seat, role=actor_role))
+        elif req["type"] == "sheriff_signup":
+            self._act_title.setText(tr("runner_sheriff_signup_title"))
+            self._act_sub.setText(tr(
+                "runner_actor_line", seat=actor_seat, role=actor_role))
+        elif req["type"] == "sheriff_vote":
+            key = ("runner_sheriff_pk_title" if req.get("pk")
+                   else "runner_sheriff_vote_title")
+            self._act_title.setText(tr(key))
+            self._act_sub.setText(tr(
+                "runner_actor_line", seat=actor_seat, role=actor_role))
         else:
             self._act_title.setText(
                 f"{tr('runner_day_title', n=day)} · "
@@ -1181,6 +1173,9 @@ class RunnerPage(QWidget):
             self._act_sub.setText(tr(
                 "runner_actor_line", seat=actor_seat, role=actor_role))
 
+        self._btn_skip.setText(
+            tr("runner_sheriff_not_run")
+            if req["type"] == "sheriff_signup" else tr("runner_skip"))
         self._btn_next.setText(tr("runner_next_step"))
         self._update_side_panel()
         self._update_next_state()
@@ -1214,10 +1209,16 @@ class RunnerPage(QWidget):
                 tr(ABILITY_LABEL_KEYS.get(ability, ability)))
         elif req["type"] == "hunter":
             self._side_action.setText(tr("runner_hunter_title"))
+        elif req["type"] == "sheriff_signup":
+            self._side_action.setText(tr("runner_sheriff_action_signup"))
+        elif req["type"] == "sheriff_vote":
+            self._side_action.setText(tr(
+                "runner_sheriff_action_pk" if req.get("pk")
+                else "runner_sheriff_action_vote"))
         else:
             self._side_action.setText(tr("runner_action_vote"))
 
-        if req["type"] == "vote":
+        if req["type"] in ("vote", "sheriff_signup", "sheriff_vote"):
             alive = len(self._state.alive_players())
             self._side_actors.setText(tr("runner_alive_count", n=alive))
             return
@@ -1247,6 +1248,8 @@ class RunnerPage(QWidget):
             head = tr("runner_day_title", n=snap["day"])
         elif snap["phase"] == "skill":
             head = tr("runner_day_title", n=snap["day"])
+        elif snap["phase"] == "sheriff":
+            head = tr("runner_sheriff_title")
         else:
             head = tr("runner_hunter_title")
 
@@ -1387,6 +1390,18 @@ class RunnerPage(QWidget):
             if target is None:
                 return tr("runner_step_hunter_skip", seat=seat)
             return tr("runner_step_hunter", seat=seat, target=target)
+
+        if req["type"] == "sheriff_signup":
+            if target is None:
+                return tr("runner_step_sheriff_no_signup", seat=seat)
+            return tr("runner_step_sheriff_signup", seat=seat)
+
+        if req["type"] == "sheriff_vote":
+            if target is None:
+                return tr("runner_step_sheriff_vote_skip", seat=seat)
+            key = ("runner_step_sheriff_pk_vote" if req.get("pk")
+                   else "runner_step_sheriff_vote")
+            return tr(key, seat=seat, target=target)
 
         if target is None:
             return tr("runner_step_vote_skip", day=day, seat=seat)

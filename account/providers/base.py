@@ -25,11 +25,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..errors import AccountError, ProviderUnavailable
+from common.paths import data_home
 
-_ROOT_DIR = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
-_CONFIG_PATH = os.path.join(_ROOT_DIR, "config.json")
+_CONFIG_PATH = os.path.join(data_home(), "config.json")
 
 
 def load_provider_config(provider_id: str) -> dict[str, Any]:

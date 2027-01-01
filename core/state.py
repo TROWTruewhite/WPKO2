@@ -106,6 +106,7 @@ class GameState:
         self.day = 1
         self.phase = None
         self.winner = None
+        self.sheriff_seat = None   # 当前警长座位（None 表示无警长）
 
         self.events = []
 
@@ -140,6 +141,15 @@ class GameState:
             if p.seat == seat:
                 return p
         return None
+
+    def is_sheriff(self, seat):
+        return self.sheriff_seat is not None and int(seat) == int(self.sheriff_seat)
+
+    def sheriff_player(self):
+        if self.sheriff_seat is None:
+            return None
+        p = self.by_seat(self.sheriff_seat)
+        return p if p is not None and p.alive else None
 
     def alive_players(self):
         return [p for p in self.players if p.alive]

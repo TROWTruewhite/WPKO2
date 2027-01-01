@@ -29,7 +29,7 @@ from ..storage import load_config
 from ..widgets import (
     ActionIconButton, ConfirmDialog, FilterSortDialog, MessageDialog,
 )
-from ..widgets.check_box import CapsuleCheckBox
+from ..widgets.check_box import CheckBox
 from ..widgets.number_stepper import FloatStepper
 from .runner_page import SEAT_SLOTS_LARGE, SEAT_SLOTS_SMALL, SIDE_WIDTH, SeatCell
 
@@ -73,39 +73,25 @@ class GameViewerPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 左：图标操作列 + 列表列（与其他页面一致的骨架）
-        left_wrap = QWidget()
-        left_wrap.setStyleSheet("background: transparent;")
-        left_wrap.setMinimumWidth(0)
-        left_wrap.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        left_layout = QHBoxLayout(left_wrap)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(0)
-
-        left_bar = QWidget()
-        left_bar.setFixedWidth(theme.LIST_BAR_WIDTH)
-        left_bar.setStyleSheet("background: transparent;")
-        bar_lay = QVBoxLayout(left_bar)
-        bar_lay.setContentsMargins(8, 12, 8, 12)
-        bar_lay.setSpacing(6)
-
-        self._btn_filter = ActionIconButton("filter", tr("action_filter"))
-        self._btn_filter.clicked.connect(self._on_filter)
-        bar_lay.addStretch(1)
-        bar_lay.addWidget(self._btn_filter)
-        bar_lay.addStretch(1)
-        left_layout.addWidget(left_bar)
-
+        # 左：列表列（筛选按钮放回列表标题行右上角）
         list_col = QWidget()
         list_col.setStyleSheet("background: transparent;")
         list_col.setMinimumWidth(0)
+        list_col.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         left = QVBoxLayout(list_col)
         left.setContentsMargins(*theme.LIST_COL_MARGINS)
         left.setSpacing(theme.LIST_SPACING)
 
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(4)
         self._count = QLabel()
         self._count.setStyleSheet(theme.HINT_QSS)
-        left.addWidget(self._count)
+        header_row.addWidget(self._count, 1)
+        self._btn_filter = ActionIconButton("filter", tr("action_filter"))
+        self._btn_filter.clicked.connect(self._on_filter)
+        header_row.addWidget(self._btn_filter)
+        left.addLayout(header_row)
 
         self._list_stack = QStackedWidget()
         self._list_stack.setStyleSheet("background: transparent;")
@@ -130,8 +116,7 @@ class GameViewerPage(QWidget):
         self._list_stack.addWidget(hint_page)
 
         left.addWidget(self._list_stack, 1)
-        left_layout.addWidget(list_col, 1)
-        root.addWidget(left_wrap, 2)
+        root.addWidget(list_col, 2)
 
         divider = QWidget()
         divider.setFixedWidth(1)
@@ -199,7 +184,7 @@ class GameViewerPage(QWidget):
 
         auto_row = QHBoxLayout()
         auto_row.setSpacing(10)
-        self._auto_next = CapsuleCheckBox(tr("viewer_auto_next"))
+        self._auto_next = CheckBox(tr("viewer_auto_next"))
         self._auto_next.setChecked(True)
         auto_row.addWidget(self._auto_next)
         auto_row.addStretch(1)
@@ -233,7 +218,7 @@ class GameViewerPage(QWidget):
         self._interval.setEnabled(auto_default)
         self._interval_label.setEnabled(auto_default)
 
-        self._record_local = CapsuleCheckBox(tr("viewer_record_local"))
+        self._record_local = CheckBox(tr("viewer_record_local"))
         options_lay.addWidget(self._record_local, 0, Qt.AlignLeft)
         record_hint = QLabel(tr("viewer_record_local_hint"))
         record_hint.setWordWrap(True)

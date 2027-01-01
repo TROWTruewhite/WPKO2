@@ -27,6 +27,7 @@ from core.roles import (
 )
 from core.rules import (
     TIE_MODE_NO_EXILE, TIE_MODE_RANDOM, TIE_MODE_REVOTE, get_vote_rules,
+    get_sheriff_rules,
 )
 from core.schema import ABILITY_PARAM_DEFAULTS, ABILITY_PARAM_CHOICES
 
@@ -86,7 +87,11 @@ def describe_board_rules(board):
     vote = normalize_vote_rules(board.get("rules"))
     traits = (tr("board_rules_traits_count", n=n) if n
               else tr("board_rules_traits_default"))
-    return f"{describe_vote_rules(vote)} · {traits}"
+    parts = [describe_vote_rules(vote)]
+    if get_sheriff_rules(board.get("rules")).get("enabled"):
+        parts.append(tr("board_rules_sheriff_enabled_short"))
+    parts.append(traits)
+    return " · ".join(parts)
 
 
 def _param_label(ability, key):
@@ -112,6 +117,7 @@ class BoardRulesDialog(_ModalOverlay):
                 self._roles.append(snapshot_character(role))
 
         self._vote = normalize_vote_rules(self._board.get("rules"))
+        self._sheriff = get_sheriff_rules(self._board.get("rules"))
 
         # 角色特性取值：_values[(role_key, ability, param)] = 当前值
         # _base 是角色自身默认值（schema + 角色 params，不含板子覆盖）
@@ -162,6 +168,10 @@ class BoardRulesDialog(_ModalOverlay):
                     n += 1
         return n
 
+    def _set_sheriff_enabled(self, enabled):
+        self._sheriff["enabled"] = bool(enabled)
+        self._sheriff_btn.setChecked(bool(enabled))
+
     def _collect_result(self):
         overrides = {}
         for role in self._roles:
@@ -177,7 +187,8 @@ class BoardRulesDialog(_ModalOverlay):
                     table[ability] = diff
             if table:
                 overrides[key] = table
-        return normalize_vote_rules(self._vote), overrides
+        return (normalize_vote_rules(self._vote), overrides,
+                dict(self._sheriff))
 
     # ==================== 界面 ====================
     def _build_card_content(self):
@@ -239,6 +250,29 @@ class BoardRulesDialog(_ModalOverlay):
             tie_row.addWidget(btn)
         tie_row.addStretch(1)
         lay.addLayout(tie_row)
+
+        # ---- 警长 ----
+        sheriff_row = QHBoxLayout()
+        sheriff_row.setSpacing(8)
+        sheriff_label = QLabel(tr("board_rules_sheriff_label"))
+        sheriff_label.setStyleSheet(
+            "color: #6a6d74; font-size: 12px; font-weight: 600;"
+            " background: transparent;"
+        )
+        sheriff_row.addWidget(sheriff_label)
+        self._sheriff_btn = self._make_chip(tr("board_rules_sheriff_chip"))
+        self._sheriff_btn.setChecked(bool(self._sheriff.get("enabled")))
+        self._sheriff_btn.clicked.connect(
+            lambda checked=False: self._set_sheriff_enabled(bool(checked)))
+        sheriff_row.addWidget(self._sheriff_btn)
+        sheriff_row.addStretch(1)
+        lay.addLayout(sheriff_row)
+        sheriff_hint = QLabel(tr("board_rules_sheriff_hint"))
+        sheriff_hint.setWordWrap(True)
+        sheriff_hint.setStyleSheet(
+            "color: #909098; font-size: 11px; background: transparent;"
+        )
+        lay.addWidget(sheriff_hint)
 
         # ---- 角色特性 ----
         lay.addWidget(self._make_section_label(

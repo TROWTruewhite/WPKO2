@@ -10,21 +10,24 @@
 进入对局的功能暂未实现：加入 / 创建成功后保持连接并提示等待。
 """
 
+import copy
 import ipaddress
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QIntValidator, QPainter, QPainterPath
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer
+from PySide6.QtGui import (
+    QColor, QIntValidator, QPainter, QPainterPath, QRadialGradient,
+)
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from common.i18n import tr
 from common.logger import get_logger, safe_slot
 from net.client import RoomClient
 from net.protocol import (
-    DEFAULT_ROOM_PORT, MAX_NAME_LEN, MAX_PIN_LEN,
-    default_ipv4_prefix, local_ipv4_addresses,
+    DEFAULT_ROOM_PORT, MAX_NAME_LEN, MAX_PIN_LEN, MAX_TAG_LEN, MAX_TAGS,
+    clean_tags, default_ipv4_prefix, local_ipv4_addresses,
 )
 from net.scanner import RoomScanner
 from net.server import RoomServer
@@ -32,8 +35,25 @@ from ..constants import (
     BTN_PRIMARY_QSS, BTN_SECONDARY_QSS, SCROLL_STYLE, PANEL_HEADER_HEIGHT,
 )
 from .. import theme
+from ..widgets import BoardPickerDialog, ConfirmDialog, FlowLayout
+from .kill_room_dialogs import (
+    ROOM_SETTING_ITEMS, make_setting_toggle_row,
+)
+from .kill_room_page import KillRoomView
 
 log = get_logger(__name__)
+
+
+def _current_account_name(default=""):
+    try:
+        from account import session as account_session
+        user = account_session.current_user()
+        if user is not None and getattr(user, "nickname", ""):
+            return str(user.nickname)
+    except Exception:
+        pass
+    return default
+
 
 # Kill 模块统一配色
 ACCENT_JOIN = "#50667b"
@@ -54,7 +74,17 @@ _JOIN_ERROR_KEYS = {
     "closed": "key_err_closed",
     "not_found": "key_err_not_found",
     "protocol": "key_err_protocol",
+    "full": "kill_room_full",
+    "rejected": "key_err_rejected",
+    "approval_timeout": "key_err_approval_timeout",
 }
+
+# 创建房间时可一键勾选的预设标签
+ROOM_PRESET_TAGS = (
+    "key_room_tag_casual", "key_room_tag_competitive", "key_room_tag_newbie",
+    "key_room_tag_fun", "key_room_tag_fast", "key_room_tag_voice",
+    "key_room_tag_serious", "key_room_tag_chill",
+)
 
 PAGE_BACK_QSS = """
 QPushButton {
@@ -399,6 +429,64 @@ class BigActionButton(QFrame):
 
 
 # ==================== 首页 ====================
+class _HomeNightArt(QWidget):
+    """联机首页的小插画：弯月 + 星星 + 夜坡，给页面一点美术点缀"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(118, 60)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+
+        # 柔和光晕
+        halo = QRadialGradient(QPointF(w * 0.5, h * 0.55), w * 0.55)
+        c0 = QColor(theme.ACCENT)
+        c0.setAlpha(24)
+        c1 = QColor(theme.ACCENT)
+        c1.setAlpha(0)
+        halo.setColorAt(0.0, c0)
+        halo.setColorAt(1.0, c1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(w * 0.5, h * 0.55), w * 0.52, h * 0.6)
+
+        # 底部夜坡
+        hill = QPainterPath()
+        hill.moveTo(4, h - 6)
+        hill.cubicTo(w * 0.28, h - 22, w * 0.55, h - 2, w - 4, h - 14)
+        hill.lineTo(w - 4, h - 2)
+        hill.lineTo(4, h - 2)
+        hill.closeSubpath()
+        c_hill = QColor("#5b8def")
+        c_hill.setAlpha(34)
+        p.setBrush(c_hill)
+        p.drawPath(hill)
+
+        # 弯月
+        moon = QPainterPath()
+        moon.addEllipse(QRectF(w * 0.42, 9, 26, 26))
+        cut = QPainterPath()
+        cut.addEllipse(QRectF(w * 0.42 + 9, 5, 25, 25))
+        crescent = moon.subtracted(cut)
+        c_moon = QColor("#e0a94f")
+        c_moon.setAlpha(215)
+        p.setBrush(c_moon)
+        p.drawPath(crescent)
+
+        # 星星
+        c_star = QColor("#e0a94f")
+        c_star.setAlpha(180)
+        p.setBrush(c_star)
+        for fx, fy, r in ((0.22, 0.3, 2.0), (0.78, 0.28, 1.6),
+                          (0.68, 0.58, 1.3), (0.13, 0.62, 1.2)):
+            p.drawEllipse(QPointF(w * fx, h * fy), r, r)
+        p.end()
+
+
 class KillHomePage(QWidget):
     joinRequested = Signal()
     createRequested = Signal()
@@ -408,25 +496,35 @@ class KillHomePage(QWidget):
         super().__init__(parent)
         self.setStyleSheet("background: transparent;")
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 4, 4)
+        root.setContentsMargins(0, 2, 0, 2)
         root.setSpacing(0)
 
-        heading = QLabel(tr("key_home_title"))
-        heading.setStyleSheet(
-            "color: #1a1d24; font-size: 22px; font-weight: bold;"
-            " background: transparent;"
-        )
+        # 顶部插画横幅：左边说明文字，右边弯月星星小景
+        hero = QFrame(self)
+        hero.setObjectName("killHomeHero")
+        hero.setFixedHeight(82)
+        hero_lay = QHBoxLayout(hero)
+        hero_lay.setContentsMargins(22, 10, 16, 10)
+        hero_lay.setSpacing(12)
         hint = QLabel(tr("key_home_hint"))
         hint.setWordWrap(True)
         hint.setStyleSheet(
-            "color: #6a6d74; font-size: 13px; background: transparent;"
+            "color: #3a4d61; font-size: 13px; background: transparent;"
         )
-        head_lay = QVBoxLayout()
-        head_lay.setSpacing(5)
-        head_lay.addWidget(heading)
-        head_lay.addWidget(hint)
-        root.addLayout(head_lay)
-        root.addSpacing(16)
+        hero_lay.addWidget(hint, 1)
+        hero_lay.addWidget(_HomeNightArt(hero), 0, Qt.AlignRight | Qt.AlignVCenter)
+        hero.setStyleSheet("""
+            #killHomeHero {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 rgba(91, 141, 239, 34),
+                    stop:0.55 rgba(91, 141, 239, 16),
+                    stop:1 rgba(224, 169, 79, 26));
+                border: 1px solid rgba(91, 141, 239, 36);
+                border-radius: 18px;
+            }
+        """)
+        root.addWidget(hero)
+        root.addSpacing(14)
 
         row = QHBoxLayout()
         row.setSpacing(16)
@@ -468,9 +566,34 @@ class KillHomePage(QWidget):
         row.addLayout(right_col, 55)
         root.addLayout(row, 1)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        # 页面两角的淡色光晕，让留白区域不显得空
+        for cx, cy, r, color, alpha in (
+            (w * 0.94, h * 0.16, w * 0.30, "#5b8def", 16),
+            (w * 0.05, h * 0.98, w * 0.26, "#c9853c", 12),
+        ):
+            g = QRadialGradient(QPointF(cx, cy), max(1.0, r))
+            c0 = QColor(color)
+            c0.setAlpha(alpha)
+            c1 = QColor(color)
+            c1.setAlpha(0)
+            g.setColorAt(0.0, c0)
+            g.setColorAt(1.0, c1)
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(cx, cy), r, r)
+        p.end()
+
 
 # ==================== 加入房间 ====================
 class JoinRoomPage(QWidget):
+    roomJoined = Signal(dict)
+    roomLost = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setStyleSheet("background: transparent;")
@@ -478,6 +601,8 @@ class JoinRoomPage(QWidget):
         self._client.joined.connect(self._on_joined)
         self._client.failed.connect(self._on_failed)
         self._client.disconnected.connect(self._on_disconnected)
+        self._client.roomClosed.connect(self.roomLost.emit)
+        self._client.joinPending.connect(self._on_join_pending)
 
         inner = QWidget()
         v = QVBoxLayout(inner)
@@ -572,6 +697,10 @@ class JoinRoomPage(QWidget):
         root.addWidget(_wrap_scroll(inner))
 
     # ==================== 交互 ====================
+    @staticmethod
+    def _player_name():
+        return _current_account_name(tr("kill_room_default_player"))
+
     def prefill_room(self, ip, port, pin=""):
         """从搜索结果带入房间信息；有 PIN 的房间由用户补填 PIN"""
         if self._client.is_joined():
@@ -601,7 +730,8 @@ class JoinRoomPage(QWidget):
         ip_text, port_num, pin_text = result
         _set_status(self._status, tr("key_btn_connecting"), "muted")
         self._set_busy(True)
-        self._client.connect_to_room(ip_text, port_num, pin_text)
+        self._client.connect_to_room(
+            ip_text, port_num, pin_text, name=self._player_name())
 
     def _set_busy(self, busy):
         self._connect_btn.setEnabled(not busy)
@@ -669,7 +799,8 @@ class JoinRoomPage(QWidget):
         _set_status(self._status, "")
         self._note.setVisible(False)
         self._set_busy(True)
-        self._client.connect_to_room(ip, port, pin)
+        self._client.connect_to_room(
+            ip, port, pin, name=self._player_name())
 
     @safe_slot
     def _on_disconnect_clicked(self):
@@ -691,6 +822,14 @@ class JoinRoomPage(QWidget):
         )
         self._note.setText(tr("key_join_connected_note"))
         self._note.setVisible(True)
+        data = dict(room) if isinstance(room, dict) else {}
+        data.setdefault("name", self._ip_edit.text().strip())
+        data.setdefault("port", self._port_edit.text().strip())
+        self.roomJoined.emit(data)
+
+    @safe_slot
+    def _on_join_pending(self):
+        _set_status(self._status, tr("key_join_waiting_approval"), "muted")
 
     @safe_slot
     def _on_failed(self, code, detail):
@@ -710,6 +849,7 @@ class JoinRoomPage(QWidget):
         self._set_connected_ui(False)
         self._note.setVisible(False)
         _set_status(self._status, tr("key_join_remote_closed"), "warning")
+        self.roomLost.emit()
 
     # ==================== 清理 ====================
     def leave_cleanup(self):
@@ -728,10 +868,17 @@ class JoinRoomPage(QWidget):
 
 # ==================== 创建房间 ====================
 class CreateRoomPage(QWidget):
+    roomCreated = Signal(dict)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setStyleSheet("background: transparent;")
         self._server = None
+        self._boards = []
+        self._board = None
+        self._selected_tags = []          # 当前勾选的标签（有序）
+        self._tag_buttons = {}            # 标签文本 -> 可勾选胶囊按钮
+        self._settings_switches = {}      # 设置项 key -> ToggleSwitch
 
         inner = QWidget()
         v = QVBoxLayout(inner)
@@ -779,14 +926,44 @@ class CreateRoomPage(QWidget):
 
         form_lay.addWidget(_field_box(
             tr("key_field_room_name"), self._name_edit, self._form_box))
+
+        # ---------- 板子选择 ----------
+        form_lay.addWidget(self._build_board_box())
+
+        # ---------- 标签编辑 ----------
+        form_lay.addWidget(self._build_tag_box())
+
+        # ---------- 端口 / PIN ----------
         port_row = QHBoxLayout()
         port_row.setSpacing(12)
         port_row.addWidget(_field_box(
             tr("key_field_port"), self._port_edit, self._form_box), 1)
-        port_row.addStretch(2)
+        port_row.addWidget(_field_box(
+            tr("key_field_pin"), self._pin_edit, self._form_box), 1)
         form_lay.addLayout(port_row)
-        form_lay.addWidget(_field_box(
-            tr("key_field_pin"), self._pin_edit, self._form_box))
+
+        # ---------- 房间设置 ----------
+        settings_lbl = QLabel(tr("key_room_settings"), self._form_box)
+        settings_lbl.setStyleSheet(
+            "color: #4a4f59; font-size: 12px; font-weight: 600;"
+            " background: transparent;"
+        )
+        form_lay.addWidget(settings_lbl)
+        grid_host = QWidget(self._form_box)
+        grid_host.setStyleSheet("background: transparent;")
+        grid = QGridLayout(grid_host)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        for i, (key, title_key, hint_key) in enumerate(ROOM_SETTING_ITEMS):
+            row, sw = make_setting_toggle_row(
+                grid_host, title_key, hint_key, True)
+            self._settings_switches[key] = sw
+            grid.addWidget(row, i // 2, i % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        form_lay.addWidget(grid_host)
+
         lay.addWidget(self._form_box)
 
         # ---------- 创建成功后的房间信息面板 ----------
@@ -812,6 +989,13 @@ class CreateRoomPage(QWidget):
         )
         rp.addWidget(self._info_name)
 
+        self._info_meta = QLabel("", self._room_panel)
+        self._info_meta.setWordWrap(True)
+        self._info_meta.setStyleSheet(
+            "color: #4a5a6b; font-size: 12px; background: transparent;"
+        )
+        rp.addWidget(self._info_meta)
+
         chip_row = QHBoxLayout()
         chip_row.setSpacing(8)
         chip_qss = (
@@ -822,8 +1006,14 @@ class CreateRoomPage(QWidget):
         self._chip_port.setStyleSheet(chip_qss)
         self._chip_pin = QLabel("", self._room_panel)
         self._chip_pin.setStyleSheet(chip_qss)
+        self._chip_mic = QLabel("", self._room_panel)
+        self._chip_mic.setStyleSheet(chip_qss)
+        self._chip_join = QLabel("", self._room_panel)
+        self._chip_join.setStyleSheet(chip_qss)
         chip_row.addWidget(self._chip_port)
         chip_row.addWidget(self._chip_pin)
+        chip_row.addWidget(self._chip_mic)
+        chip_row.addWidget(self._chip_join)
         chip_row.addStretch(1)
         rp.addLayout(chip_row)
 
@@ -891,6 +1081,243 @@ class CreateRoomPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(_wrap_scroll(inner))
+        self._reload_boards()
+
+    # ==================== 板子 / 标签 / 设置 ====================
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 每次显示都重新读取板子列表，刚新建 / 修改的板子能立即选到
+        if not self._is_running():
+            self._reload_boards()
+
+    def _build_board_box(self):
+        box = QWidget(self._form_box)
+        box.setStyleSheet("background: transparent;")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
+        lbl = QLabel(tr("key_field_board"), box)
+        lbl.setStyleSheet(
+            "color: #4a4f59; font-size: 12px; font-weight: 600;"
+            " background: transparent;"
+        )
+        bl.addWidget(lbl)
+
+        row = QFrame(box)
+        row.setObjectName("killBoardPick")
+        row.setStyleSheet("""
+            QFrame#killBoardPick {
+                background: #ffffff;
+                border: 1px solid #dfe6ee;
+                border-radius: 12px;
+            }
+        """)
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(12, 10, 12, 10)
+        rl.setSpacing(10)
+        self._board_dot = _make_accent_dot(ACCENT_CREATE, 8, row)
+        rl.addWidget(self._board_dot, 0, Qt.AlignVCenter)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        self._board_name = QLabel("", row)
+        self._board_name.setStyleSheet(
+            "color: #1a1d24; font-size: 14px; font-weight: bold;"
+            " background: transparent;"
+        )
+        self._board_sub = QLabel("", row)
+        self._board_sub.setWordWrap(True)
+        self._board_sub.setStyleSheet(
+            "color: #6a6d74; font-size: 12px; background: transparent;"
+        )
+        col.addWidget(self._board_name)
+        col.addWidget(self._board_sub)
+        rl.addLayout(col, 1)
+        pick_btn = QPushButton(tr("key_btn_pick_board"), row)
+        pick_btn.setCursor(Qt.PointingHandCursor)
+        pick_btn.setFixedHeight(30)
+        pick_btn.setMinimumWidth(84)
+        pick_btn.setFocusPolicy(Qt.NoFocus)
+        pick_btn.setStyleSheet(theme.SMALL_BTN_QSS)
+        pick_btn.clicked.connect(self._open_board_picker)
+        rl.addWidget(pick_btn, 0, Qt.AlignVCenter)
+        bl.addWidget(row)
+        return box
+
+    def _build_tag_box(self):
+        box = QWidget(self._form_box)
+        box.setStyleSheet("background: transparent;")
+        tl = QVBoxLayout(box)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(6)
+        lbl = QLabel(tr("key_field_tags"), box)
+        lbl.setStyleSheet(
+            "color: #4a4f59; font-size: 12px; font-weight: 600;"
+            " background: transparent;"
+        )
+        tl.addWidget(lbl)
+
+        self._tag_host = QWidget(box)
+        self._tag_host.setStyleSheet("background: transparent;")
+        self._tag_flow = FlowLayout(self._tag_host, 0, 6, 6)
+        tl.addWidget(self._tag_host)
+        for key in ROOM_PRESET_TAGS:
+            self._add_tag_chip(tr(key), removable=False)
+
+        custom_row = QHBoxLayout()
+        custom_row.setSpacing(8)
+        self._tag_edit = _make_edit(
+            tr("key_tags_custom_ph"), max_len=MAX_TAG_LEN)
+        self._tag_edit.setFixedHeight(36)
+        self._tag_edit.returnPressed.connect(self._on_add_custom_tag)
+        custom_row.addWidget(self._tag_edit, 1)
+        add_btn = QPushButton(tr("key_tags_add"), box)
+        add_btn.setCursor(Qt.PointingHandCursor)
+        add_btn.setFixedHeight(36)
+        add_btn.setMinimumWidth(64)
+        add_btn.setFocusPolicy(Qt.NoFocus)
+        add_btn.setStyleSheet(theme.SMALL_BTN_QSS)
+        add_btn.clicked.connect(self._on_add_custom_tag)
+        custom_row.addWidget(add_btn)
+        tl.addLayout(custom_row)
+
+        hint = QLabel(tr("key_tags_hint", n=MAX_TAGS), box)
+        hint.setStyleSheet(
+            "color: #8b919b; font-size: 11px; background: transparent;"
+        )
+        tl.addWidget(hint)
+        return box
+
+    def _add_tag_chip(self, text, removable=False):
+        btn = QPushButton(text, self._tag_host)
+        btn.setCheckable(True)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedHeight(28)
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setStyleSheet(theme.CHIP_QSS)
+        btn.toggled.connect(
+            lambda checked, t=text, b=btn, r=removable:
+                self._on_tag_toggled(t, b, bool(checked), r))
+        self._tag_flow.addWidget(btn)
+        self._tag_buttons[text] = (btn, removable)
+        return btn
+
+    def _remove_tag_chip(self, text):
+        entry = self._tag_buttons.pop(text, None)
+        if entry is None:
+            return
+        btn = entry[0]
+        for i in range(self._tag_flow.count()):
+            item = self._tag_flow.itemAt(i)
+            if item is not None and item.widget() is btn:
+                self._tag_flow.takeAt(i)
+                break
+        btn.setParent(None)
+        btn.deleteLater()
+
+    def _on_tag_toggled(self, text, btn, checked, removable):
+        if checked:
+            if (text not in self._selected_tags
+                    and len(self._selected_tags) >= MAX_TAGS):
+                btn.blockSignals(True)
+                btn.setChecked(False)
+                btn.blockSignals(False)
+                _set_status(
+                    self._status, tr("key_tags_max", n=MAX_TAGS), "warning")
+                return
+            if text not in self._selected_tags:
+                self._selected_tags.append(text)
+        else:
+            if text in self._selected_tags:
+                self._selected_tags.remove(text)
+            if removable:
+                self._remove_tag_chip(text)
+        if self._status.text() == tr("key_tags_max", n=MAX_TAGS):
+            _set_status(self._status, "")
+
+    def _on_add_custom_tag(self, *_):
+        text = self._tag_edit.text().strip()[:MAX_TAG_LEN]
+        if not text:
+            return
+        entry = self._tag_buttons.get(text)
+        if entry is not None:
+            btn = entry[0]
+            if not btn.isChecked():
+                btn.setChecked(True)
+        else:
+            if len(self._selected_tags) >= MAX_TAGS:
+                _set_status(
+                    self._status, tr("key_tags_max", n=MAX_TAGS), "warning")
+                return
+            btn = self._add_tag_chip(text, removable=True)
+            btn.setChecked(True)
+        self._tag_edit.clear()
+
+    def _reload_boards(self):
+        try:
+            from ..storage import load_boards
+            loaded = load_boards() or []
+        except Exception:
+            loaded = []
+        self._boards = [b for b in loaded if isinstance(b, dict)]
+        if self._boards:
+            matched = None
+            cur = self._board if isinstance(self._board, dict) else None
+            if cur:
+                for b in self._boards:
+                    if ((cur.get("id") and b.get("id") == cur.get("id"))
+                            or b.get("name") == cur.get("name")):
+                        matched = b
+                        break
+            self._board = copy.deepcopy(matched or self._boards[0])
+        else:
+            self._board = None
+        self._refresh_board_box()
+
+    def _refresh_board_box(self):
+        board = self._board if isinstance(self._board, dict) else None
+        if board:
+            total = 0
+            for entry in board.get("roles") or []:
+                if isinstance(entry, dict):
+                    try:
+                        total += int(entry.get("count", 0) or 0)
+                    except (TypeError, ValueError):
+                        pass
+            sub = tr("board_player_count", n=total)
+            desc = str(board.get("desc") or "").strip()
+            if desc:
+                sub = f"{sub} · {desc}"
+            self._board_dot.setVisible(True)
+            self._board_name.setText(
+                str(board.get("name") or tr("key_search_unnamed")))
+            self._board_name.setStyleSheet(
+                "color: #1a1d24; font-size: 14px; font-weight: bold;"
+                " background: transparent;"
+            )
+            self._board_sub.setText(sub)
+            self._board_sub.setVisible(bool(sub))
+        else:
+            self._board_dot.setVisible(False)
+            self._board_name.setText(
+                tr("key_board_none_selected") if self._boards
+                else tr("key_board_no_boards"))
+            self._board_name.setStyleSheet(
+                "color: #8b919b; font-size: 13px; font-weight: 600;"
+                " background: transparent;"
+            )
+            self._board_sub.setVisible(False)
+
+    def _open_board_picker(self, *_):
+        if not self._boards:
+            _set_status(self._status, tr("key_board_no_boards"), "warning")
+            return
+        dlg = BoardPickerDialog(self, self._boards)
+        dlg.exec()
+        board = dlg.get_board()
+        if isinstance(board, dict):
+            self._board = copy.deepcopy(board)
+            self._refresh_board_box()
 
     # ==================== 状态 ====================
     def _is_running(self):
@@ -937,6 +1364,14 @@ class CreateRoomPage(QWidget):
             self._room_panel.setVisible(False)
             return
         self._info_name.setText(server.name)
+        board = server.board if isinstance(server.board, dict) else None
+        board_text = (tr("key_create_meta_board",
+                         board=board.get("name") or "")
+                      if board else tr("key_create_meta_no_board"))
+        tags = server.tags
+        tags_text = (tr("key_create_meta_tags", tags=" · ".join(tags))
+                     if tags else tr("key_create_meta_no_tags"))
+        self._info_meta.setText(f"{board_text}　{tags_text}")
         self._chip_port.setText(
             tr("key_room_chip_port", port=server.port))
         if server.pin:
@@ -944,6 +1379,15 @@ class CreateRoomPage(QWidget):
                 tr("key_room_chip_pin", pin=server.pin))
         else:
             self._chip_pin.setText(tr("key_room_chip_no_pin"))
+        settings = server.settings
+        self._chip_mic.setText(
+            tr("key_room_chip_mic_on")
+            if settings.get("allow_mic", True)
+            else tr("key_room_chip_mic_off"))
+        self._chip_join.setText(
+            tr("key_room_chip_join_free")
+            if settings.get("allow_free_join", True)
+            else tr("key_room_chip_join_approval"))
         self._info_addrs.setText("\n".join(
             f"{ip}:{server.port}" for ip in local_ipv4_addresses()))
         self._info_wait.setText(
@@ -969,7 +1413,17 @@ class CreateRoomPage(QWidget):
         if result is None:
             return
         name, port, pin = result
-        server = RoomServer(name, port, pin, self)
+        board = (copy.deepcopy(self._board)
+                 if isinstance(self._board, dict) else None)
+        tags = clean_tags(self._selected_tags)
+        settings = {
+            key: bool(sw.isChecked())
+            for key, sw in self._settings_switches.items()
+        }
+        server = RoomServer(
+            name, port, pin, self,
+            host_name=_current_account_name(tr("kill_room_host")),
+            board=board, tags=tags, settings=settings)
         ok, detail = server.start()
         if not ok:
             server.deleteLater()
@@ -984,6 +1438,16 @@ class CreateRoomPage(QWidget):
         self._set_running_ui(True)
         _set_status(self._status, tr("key_create_success"), "success")
         self._refresh_room_info()
+        self.roomCreated.emit({
+            "name": name, "port": port, "pin": pin,
+            "tags": tags, "board": board,
+        })
+
+    def dissolve_room(self):
+        """解散 / 关闭当前创建的房间并恢复创建表单"""
+        self._stop_server()
+        self._set_running_ui(False)
+        _set_status(self._status, tr("key_room_closed"), "muted")
 
     @safe_slot
     def _on_clients_changed(self, _count):
@@ -1068,18 +1532,49 @@ class RoomRow(QFrame):
             "color: #1a1d24; font-size: 14px; font-weight: bold;"
             " background: transparent;"
         )
-        meta = QLabel(
+        meta_parts = [
             tr("key_search_room_meta",
                ip=room.get("ip") or "", port=room.get("port") or 0,
                n=room.get("players") or 0),
-            self,
-        )
+        ]
+        if room.get("board"):
+            meta_parts.append(
+                tr("key_create_meta_board", board=room.get("board")))
+        meta = QLabel(" · ".join(meta_parts), self)
         meta.setStyleSheet(
             "color: #6a6d74; font-size: 12px; background: transparent;"
         )
         left.addWidget(name)
         left.addWidget(meta)
         row.addLayout(left, 1)
+
+        tags = [str(t) for t in (room.get("tags") or []) if t]
+        if tags:
+            tags_lbl = QLabel(" · ".join(tags), self)
+            tags_lbl.setStyleSheet(
+                "color: #2f5fc9; background: #eef3fd; border-radius: 9px;"
+                " padding: 3px 9px; font-size: 11px; font-weight: 600;"
+            )
+            row.addWidget(tags_lbl, 0, Qt.AlignVCenter)
+
+        if not room.get("allow_mic", True):
+            mic_off = QLabel(tr("key_search_mic_off"), self)
+            mic_off.setStyleSheet(
+                "color: #6a6d74; background: #eef0f4;"
+                " border-radius: 10px; padding: 4px 10px;"
+                " font-size: 11px; font-weight: 600;"
+            )
+            row.addWidget(mic_off, 0, Qt.AlignVCenter)
+
+        if not room.get("allow_free_join", True):
+            appr = QLabel(tr("key_search_need_approval"), self)
+            appr.setStyleSheet(
+                "color: #9a6510; background: rgba(224, 160, 48, 22);"
+                " border: 1px solid rgba(224, 160, 48, 52);"
+                " border-radius: 10px; padding: 4px 10px;"
+                " font-size: 11px; font-weight: 600;"
+            )
+            row.addWidget(appr, 0, Qt.AlignVCenter)
 
         if room.get("has_pin"):
             badge = QLabel(tr("key_search_need_pin"), self)
@@ -1526,15 +2021,28 @@ class KillPage(QWidget):
         root.addWidget(self._top_spacer)
 
         content_wrap = QWidget(self)
+        self._content_wrap = content_wrap
         content_wrap.setStyleSheet("background: transparent;")
         wrap_lay = QVBoxLayout(content_wrap)
-        wrap_lay.setContentsMargins(20, 12, 20, 20)
-        wrap_lay.setSpacing(8)
+        wrap_lay.setContentsMargins(24, 10, 24, 24)
+        wrap_lay.setSpacing(10)
 
-        # 单一返回键放在内容区右上角：子页返回联机首页，首页返回主界面
+        # 顶部一行：左侧「开始联机」标题与右侧返回按钮同一水平线
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
+        self._home_title = QLabel(tr("key_home_title"), content_wrap)
+        self._home_title.setFixedHeight(34)
+        self._home_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._home_title.setStyleSheet(
+            "color: #1a1d24; font-size: 22px; font-weight: bold;"
+            " background: transparent;"
+        )
+        top_row.addWidget(self._home_title)
         top_row.addStretch(1)
+        self._account_label = QLabel("", content_wrap)
+        self._account_label.setStyleSheet(theme.HINT_QSS)
+        top_row.addWidget(self._account_label)
+        top_row.addSpacing(6)
         self._back_btn = QPushButton(tr("key_back_home"), content_wrap)
         self._back_btn.setCursor(Qt.PointingHandCursor)
         self._back_btn.setFixedHeight(34)
@@ -1564,9 +2072,28 @@ class KillPage(QWidget):
         self.home_page.searchRequested.connect(
             lambda: self.show_view(self.VIEW_SEARCH))
         self.search_page.joinRoomRequested.connect(self._on_search_join)
+        self.create_page.roomCreated.connect(self._on_room_created)
+        self.join_page.roomJoined.connect(self._on_player_joined)
+        self.join_page.roomLost.connect(self._on_player_room_lost)
+
+        self._room_view = None
+        self._room_is_host = False
+        self._toast = None
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._hide_toast)
 
         root.addWidget(content_wrap, 1)
         self._update_back_hint()
+        self.refresh_account()
+
+    def refresh_account(self):
+        """刷新顶部显示的当前登录账号（登录 / 切换 / 退出后调用）"""
+        name = _current_account_name("")
+        if name:
+            self._account_label.setText(tr("kill_account_label", name=name))
+        else:
+            self._account_label.setText(tr("kill_account_none"))
 
     # ==================== 视图切换 ====================
     def show_view(self, index):
@@ -1589,6 +2116,7 @@ class KillPage(QWidget):
 
     def _update_back_hint(self):
         on_home = self.stack.currentIndex() == self.VIEW_HOME
+        self._home_title.setVisible(on_home)
         self._back_btn.setToolTip(
             tr("key_back_main_tip") if on_home else tr("key_back_home_tip"))
 
@@ -1616,9 +2144,188 @@ class KillPage(QWidget):
     def current_view(self):
         return self.stack.currentIndex()
 
+    # ==================== 房间视图 ====================
+    def _on_room_created(self, info):
+        info = info or {}
+        name = str(info.get("name") or "")
+        self._show_room_view(
+            name, is_host=True,
+            port=int(info.get("port") or 0),
+            pin=str(info.get("pin") or ""),
+            server=self.create_page._server,
+        )
+
+    def _on_player_joined(self, room):
+        room = room or {}
+        name = str(room.get("name") or "")
+        try:
+            port = int(room.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        self._show_room_view(
+            name, is_host=False, port=port,
+            client=self.join_page._client,
+        )
+
+    def _show_room_view(self, room_name, is_host, port=0, pin="",
+                        server=None, client=None):
+        self._dispose_room_view()
+        view = KillRoomView(
+            self._font_family, room_name, is_host=is_host, parent=self,
+            port=port, pin=pin, server=server, client=client)
+        view.menuActionRequested.connect(self._on_room_menu_action)
+        view.leaveRequested.connect(self._on_leave_room)
+        view.toastRequested.connect(self._show_toast)
+        view.kickedFromRoom.connect(self._on_room_kicked)
+        view.setGeometry(self.rect())
+        view.show()
+        view.raise_()
+        self._room_view = view
+        self._room_is_host = bool(is_host)
+        self._content_wrap.hide()
+
+    def _dispose_room_view(self):
+        view = self._room_view
+        self._room_view = None
+        if view is not None:
+            try:
+                view.stop()
+                view.hide()
+                view.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _close_room_view(self):
+        self._dispose_room_view()
+        self._content_wrap.show()
+        self.show_view(self.VIEW_HOME)
+
+    @safe_slot
+    def _on_room_menu_action(self, action):
+        if action in ("start", "manage", "vote", "board"):
+            if self._room_view is None:
+                self._show_toast(tr("kill_menu_no_room"))
+                return
+            if action == "start":
+                self._room_view.start_game()
+            elif action == "manage":
+                self._room_view.open_manage_dialog()
+            elif action == "vote":
+                self._room_view.open_vote_dialog()
+            else:
+                self._room_view.open_board_dialog()
+            return
+        if action != "dissolve":
+            return
+        if self._room_view is not None and self._room_is_host:
+            ok = ConfirmDialog.ask(
+                self,
+                tr("kill_dissolve_title"),
+                tr("kill_dissolve_msg", name=self._room_view._room_name),
+                confirm_text=tr("kill_dissolve_confirm"),
+            )
+            if not ok:
+                return
+            self._room_view.finalize_log()
+            self.create_page.dissolve_room()
+            self._close_room_view()
+            return
+        if self.create_page._is_running():
+            self.create_page.dissolve_room()
+            self._show_toast(tr("kill_dissolved"))
+            return
+        self._show_toast(tr("kill_menu_no_room"))
+
+    @safe_slot
+    def _on_leave_room(self):
+        ok = ConfirmDialog.ask(
+            self,
+            tr("kill_room_exit_title"),
+            tr("kill_room_exit_msg"),
+            confirm_text=tr("kill_room_exit_confirm"),
+        )
+        if not ok:
+            return
+        if self._room_view is not None:
+            self._room_view.finalize_log()
+        self.join_page.leave_cleanup()
+        self._close_room_view()
+
+    @safe_slot
+    def _on_player_room_lost(self):
+        if self._room_view is None or self._room_is_host:
+            return
+        saved = False
+        try:
+            saved = self._room_view.finalize_log()
+        except RuntimeError:
+            pass
+        self._dispose_room_view()
+        self.join_page.leave_cleanup()
+        self._content_wrap.show()
+        self.show_view(self.VIEW_HOME)
+        if not saved:
+            self._show_toast(tr("kill_room_lost"))
+
+    @safe_slot
+    def _on_room_kicked(self, _reason=""):
+        if self._room_view is None or self._room_is_host:
+            return
+        saved = False
+        try:
+            saved = self._room_view.finalize_log()
+        except RuntimeError:
+            pass
+        self._dispose_room_view()
+        self.join_page.leave_cleanup()
+        self._content_wrap.show()
+        self.show_view(self.VIEW_HOME)
+        if not saved:
+            self._show_toast(tr("kill_room_kicked_msg"))
+
+    # ==================== 提示条 ====================
+    def _show_toast(self, text):
+        if not text:
+            return
+        if self._toast is None:
+            self._toast = QLabel(self)
+            self._toast.setAlignment(Qt.AlignCenter)
+            self._toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self._toast.setStyleSheet(f"""
+                QLabel {{
+                    background: rgba(15, 18, 24, 210);
+                    color: #ffffff;
+                    border-radius: 14px;
+                    padding: 7px 18px;
+                    font-size: 13px;
+                }}
+            """)
+        self._toast.setText(text)
+        self._toast.adjustSize()
+        x = (self.width() - self._toast.width()) // 2
+        y = max(PANEL_HEADER_HEIGHT + 14, 96)
+        self._toast.move(max(8, x), y)
+        self._toast.show()
+        self._toast.raise_()
+        self._toast_timer.start(2000)
+
+    def _hide_toast(self):
+        if self._toast is not None:
+            try:
+                self._toast.hide()
+            except RuntimeError:
+                self._toast = None
+
     # ==================== 清理 ====================
     def shutdown(self):
         """离开 Kill 页面 / 应用退出时断开连接、关闭房间、停止搜索"""
+        if self._room_view is not None:
+            try:
+                self._room_view.finalize_log()
+            except RuntimeError:
+                pass
+            self._dispose_room_view()
+            self._content_wrap.show()
         for page in (self.join_page, self.search_page):
             try:
                 page.leave_cleanup()
@@ -1648,3 +2355,11 @@ class KillPage(QWidget):
         super().resizeEvent(event)
         self._top_spacer.setFixedHeight(
             min(PANEL_HEADER_HEIGHT, self.height()))
+        if self._room_view is not None:
+            try:
+                self._room_view.setGeometry(self.rect())
+            except RuntimeError:
+                self._room_view = None
+        if self._toast is not None:
+            x = (self.width() - self._toast.width()) // 2
+            self._toast.move(max(8, x), max(PANEL_HEADER_HEIGHT + 14, 96))

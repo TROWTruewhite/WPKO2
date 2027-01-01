@@ -4,6 +4,7 @@
 import copy
 import os
 import sys
+import time
 
 from PySide6.QtCore import (
     Qt, Signal, QRect, QProcess, QTimer,
@@ -41,7 +42,6 @@ from account.errors import AccountError
 from account.providers import get_provider
 
 log = get_logger(__name__)
-
 
 # ==================== 窗口背景 ====================
 class WindowBackground(QWidget):
@@ -252,6 +252,14 @@ class Stage(QWidget):
             return
         self.play_expand()
 
+    def _login_guard(self):
+        """进入联机前向主窗口询问登录状态（主窗口负责弹出登录界面）"""
+        window = self.window()
+        guard = getattr(window, "_ensure_online_login", None)
+        if callable(guard):
+            return bool(guard())
+        return True
+
     @safe_slot
     def _on_right_clicked(self):
         if self._animating:
@@ -259,8 +267,12 @@ class Stage(QWidget):
         if self._expanded:
             if self._expanded_side == "right":
                 self._on_kill_back()
-            else:
-                self.play_switch("right")
+                return
+            if not self._login_guard():
+                return
+            self.play_switch("right")
+            return
+        if not self._login_guard():
             return
         self.play_expand_right()
 
@@ -817,8 +829,10 @@ class PlaceholderPage(QWidget):
 
 # ==================== 主窗口 ====================
 class MainWindow(QWidget):
-    def __init__(self):
+    def __init__(self, auto_join=None, auto_host_port=None):
         super().__init__()
+        self._auto_join = auto_join          # (ip, port) 或 None
+        self._auto_host_port = auto_host_port
         self._settings = load_config()
         self._confirm_exit = self._settings.get("confirm_exit", True) is not False
         self._always_on_top = self._settings.get("always_on_top") is True
@@ -949,8 +963,15 @@ class MainWindow(QWidget):
         if restored_account is not None:
             topbar.set_account_avatar(restored_account.nickname)
             log.info("账户会话已恢复：%s", restored_account.nickname)
+        self._update_window_title()
 
         return page
+
+    def _update_window_title(self):
+        """窗口标题：WPKO2 - 当前账号昵称（未登录时只显示 WPKO2）"""
+        user = account_session.current_user()
+        name = str(getattr(user, "nickname", "") or "").strip()
+        self.setWindowTitle(f"WPKO2 - {name}" if name else "WPKO2")
 
     # ---------- 窗口状态：恢复 / 保存 / 首次显示定位 ----------
     @staticmethod
@@ -1010,6 +1031,60 @@ class MainWindow(QWidget):
                 )
         if self._launch_maximized and not self._is_maximized:
             QTimer.singleShot(0, self._toggle_maximize)
+        if self._auto_join or self._auto_host_port:
+            QTimer.singleShot(700, self._run_automation)
+
+    # ---------- 自动测试（多开脚本用 --auto-host / --auto-join 触发） ----------
+    def _run_automation(self):
+        if account_session.current_user() is None:
+            log.warning("自动进入联机需要已登录账号，请使用 multi_open.py 启动")
+            return
+        try:
+            self.stage._on_right_clicked()
+        except RuntimeError:
+            return
+        QTimer.singleShot(200, self._wait_kill_page_for_automation)
+
+    def _wait_kill_page_for_automation(self, attempts=0):
+        stage = self.stage
+        if stage is None:
+            return
+        if stage._animating or stage._kill_page is None:
+            if attempts < 100:
+                QTimer.singleShot(
+                    100,
+                    lambda: self._wait_kill_page_for_automation(attempts + 1))
+            return
+        page = stage._kill_page
+        if self._auto_host_port:
+            page.show_view(page.VIEW_CREATE)
+            cp = page.create_page
+            if not cp._name_edit.text().strip():
+                cp._name_edit.setText(tr("auto_test_room_name"))
+            cp._port_edit.setText(str(self._auto_host_port))
+            cp._on_create_clicked()
+            return
+        if self._auto_join:
+            ip, port = self._auto_join
+            page.show_view(page.VIEW_JOIN)
+            deadline = time.monotonic() + 30.0
+            self._auto_join_retry(page, ip, port, deadline)
+
+    def _auto_join_retry(self, page, ip, port, deadline):
+        """自动加入：房主还没开好房时每隔一会儿重试，直到成功或超时"""
+        try:
+            if self.stage is None or self.stage._kill_page is not page:
+                return
+            join_page = page.join_page
+            if join_page._client.is_joined():
+                return
+            if not join_page._client.is_busy():
+                join_page.join_direct(ip, port)
+        except RuntimeError:
+            return
+        if time.monotonic() < deadline:
+            QTimer.singleShot(
+                1200, lambda: self._auto_join_retry(page, ip, port, deadline))
 
     # ---------- 无边框窗口：最大化 / 还原 / 缩放手柄 ----------
     def resizeEvent(self, event):
@@ -1084,6 +1159,49 @@ class MainWindow(QWidget):
                 modal.raise_()
                 modal.activateWindow()
 
+    def _ensure_online_login(self):
+        """进入联机（Kill）前强制要求登录；登录成功返回 True"""
+        if account_session.current_user() is not None:
+            return True
+        menu = AccountMenuDialog(
+            self, None,
+            title_text=tr("online_login_title"),
+            hint_text=tr("online_login_required_hint"),
+        )
+        if menu.exec() != QDialog.DialogCode.Accepted:
+            return False
+        action = menu.action
+        if action == "switch":
+            return self._switch_account()
+        if action == "email_login":
+            return self._open_account_form(EmailLoginDialog)
+        if action == "register":
+            return self._open_account_form(EmailRegisterDialog)
+        if action == "offline":
+            return self._open_account_form(OfflineLoginDialog)
+        if isinstance(action, str) and action.startswith("provider:"):
+            return self._login_with_provider(action.split(":", 1)[1])
+        return False
+
+    def _refresh_account_ui(self):
+        self._update_window_title()
+        if self.stage is not None and self.stage._kill_page is not None:
+            try:
+                self.stage._kill_page.refresh_account()
+            except RuntimeError:
+                pass
+
+    def _reset_online_for_account_change(self):
+        """登录 / 切换 / 退出账号后重置联机状态，防止旧账号房间残留"""
+        stage = self.stage
+        if (stage is not None and not stage._animating
+                and stage._expanded
+                and stage._expanded_side == "right"):
+            stage._on_kill_back()
+        if stage is not None:
+            stage.reset_kill_page()
+        self._refresh_account_ui()
+
     @safe_slot
     def _on_account_clicked(self):
         account = account_session.current_user()
@@ -1108,6 +1226,7 @@ class MainWindow(QWidget):
             if self.topbar is not None:
                 self.topbar.set_account_avatar(None)
             log.info("用户已退出账户")
+            self._reset_online_for_account_change()
             return
 
         if menu.action == "email_login":
@@ -1139,7 +1258,7 @@ class MainWindow(QWidget):
                 tr("account_err_" + (e.code or "unknown")),
                 kind="warning",
             ).exec()
-            return
+            return False
         except Exception:
             log.exception("第三方登录入口异常：%s", provider_id)
             MessageDialog(
@@ -1148,21 +1267,23 @@ class MainWindow(QWidget):
                 tr("account_err_unknown"),
                 kind="warning",
             ).exec()
-            return
+            return False
         if account is None:
-            return
+            return False
         if self.topbar is not None:
             self.topbar.set_account_avatar(account.nickname)
         log.info(
             "第三方账户登录成功：%s（%s）",
             account.nickname, account.provider,
         )
+        self._refresh_account_ui()
+        return True
 
     @safe_slot
     def _switch_account(self):
         chooser = AccountSwitchDialog(self, account_session.list_accounts())
         if chooser.exec() != QDialog.DialogCode.Accepted or chooser.account is None:
-            return
+            return False
 
         try:
             account = account_session.switch_account(chooser.account.id)
@@ -1172,7 +1293,7 @@ class MainWindow(QWidget):
                 dialog.exec()
                 account = dialog.account
                 if account is None:
-                    return
+                    return False
             else:
                 MessageDialog(
                     self,
@@ -1180,7 +1301,7 @@ class MainWindow(QWidget):
                     tr("account_err_" + (e.code or "unknown")),
                     kind="danger",
                 ).exec()
-                return
+                return False
 
         if self.topbar is not None:
             self.topbar.set_account_avatar(account.nickname)
@@ -1188,6 +1309,8 @@ class MainWindow(QWidget):
             "账户快捷切换成功：%s（%s）",
             account.nickname, account.provider,
         )
+        self._reset_online_for_account_change()
+        return True
 
     def _open_account_form(self, dialog_type):
         dialog = dialog_type(self)
@@ -1199,6 +1322,9 @@ class MainWindow(QWidget):
                 "账户登录成功：%s（%s）",
                 dialog.account.nickname, dialog.account.provider,
             )
+            self._refresh_account_ui()
+            return True
+        return False
 
     @safe_slot
     def _on_settings_clicked(self):
@@ -1330,7 +1456,8 @@ class MainWindow(QWidget):
     def _restart_app(self):
         self._save_window_state()
         # 指定工作目录为项目根目录，否则从其他目录启动时新进程找不到 main.py
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        from common.paths import project_root
+        root = project_root()
         if getattr(sys, "frozen", False):
             result = QProcess.startDetached(sys.executable, sys.argv[1:], root)
         else:

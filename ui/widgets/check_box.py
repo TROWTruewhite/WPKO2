@@ -58,7 +58,10 @@ class CheckBox(QCheckBox):
             border = fill
         else:
             fill = QColor(theme.TILE_BG)
-            if hovered and enabled:
+            if not enabled:
+                border = QColor(theme.FAINT)
+                border.setAlpha(120)
+            elif hovered:
                 border = QColor(theme.ACCENT)
             else:
                 border = (QColor(255, 255, 255, 70) if theme.is_dark()

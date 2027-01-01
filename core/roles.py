@@ -189,6 +189,11 @@ def _upgrade_legacy_params(ability, params):
         legacy = bool(upgraded.pop("can_self_heal"))
         upgraded.setdefault("first_night_self_heal", legacy)
         return upgraded
+    if ability == "wolf_kill" and "per_night" in params:
+        # 狼人每晚固定一刀，忽略旧模组里的 per_night
+        upgraded = dict(params)
+        upgraded.pop("per_night", None)
+        return upgraded
     return params
 
 

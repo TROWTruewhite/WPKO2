@@ -94,8 +94,11 @@ def _format_last_login(account) -> str:
 class AccountMenuDialog(_ModalOverlay):
     """账号入口：选择登录方式，或管理当前本地会话。"""
 
-    def __init__(self, parent=None, account=None):
+    def __init__(self, parent=None, account=None, title_text=None,
+                 hint_text=None):
         self.account = account
+        self._title_text = title_text
+        self._hint_text = hint_text
         self.action = None
         super().__init__(parent, card_width=420)
         self._build_card_content()
@@ -106,7 +109,7 @@ class AccountMenuDialog(_ModalOverlay):
         lay.setSpacing(10)
 
         title = QLabel(
-            tr("account_menu_title")
+            (self._title_text or tr("account_menu_title"))
             if self.account is None else tr("account_signed_in_title")
         )
         title.setStyleSheet(
@@ -116,7 +119,7 @@ class AccountMenuDialog(_ModalOverlay):
         lay.addWidget(title)
 
         if self.account is None:
-            hint = QLabel(tr("account_menu_hint"))
+            hint = QLabel(self._hint_text or tr("account_menu_hint"))
             hint.setWordWrap(True)
             hint.setStyleSheet(
                 "font-size: 13px; color: #6a6d74; background: transparent;"

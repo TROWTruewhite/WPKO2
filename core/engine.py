@@ -43,8 +43,11 @@ from .events import (
     EVENT_WITCH_POISON, EVENT_GUARD_PROTECT, EVENT_HUNTER_SHOOT,
     EVENT_IDIOT_FLIP, EVENT_KNIGHT_DUEL,
     EVENT_VOTE_CAST, EVENT_VOTE_RESULT,
-    PHASE_NIGHT, PHASE_HUNTER, PHASE_SKILL, PHASE_VOTE,
-    make_event,
+    EVENT_SHERIFF_START, EVENT_SHERIFF_CANDIDATES,
+    EVENT_SHERIFF_VOTE_START, EVENT_SHERIFF_VOTE_CAST,
+    EVENT_SHERIFF_PK, EVENT_SHERIFF_RESULT, EVENT_SHERIFF_REMOVED,
+    PHASE_NIGHT, PHASE_DAY, PHASE_HUNTER, PHASE_SKILL, PHASE_VOTE,
+    PHASE_SHERIFF, make_event,
 )
 from .roles import (
     ABILITY_WOLF_KILL, ABILITY_SEER_CHECK,
@@ -55,7 +58,7 @@ from .roles import (
     extract_night_order, get_character_id,
 )
 from .rules import (
-    get_vote_rules, TIE_MODE_RANDOM, TIE_MODE_REVOTE,
+    get_vote_rules, get_sheriff_rules, TIE_MODE_RANDOM, TIE_MODE_REVOTE,
 )
 from .win import check_win, apply_win
 
@@ -91,6 +94,17 @@ class GameEngine:
         self._vote_index = 0
         self._vote_round = 1
         self._vote_candidates = None    # 平票重投时只允许投这些座位
+
+        # 警长竞选状态
+        self._sheriff_done = False
+        self._sheriff_stage = None      # signup / vote / pk_vote / done
+        self._sheriff_order = []
+        self._sheriff_index = 0
+        self._sheriff_candidates = []
+        self._sheriff_pk = []
+        self._sheriff_targets = []
+        self._sheriff_votes = {}
+        self._sheriff_round = 1
 
         # 平票随机出局用的随机源（测试可替换为固定种子）
         self._rng = random.Random()
@@ -172,6 +186,17 @@ class GameEngine:
             return {"phase": "vote", "day": day,
                     "remaining": remaining, "slots": slots}
 
+        if self._phase == "sheriff":
+            slots = []
+            for i, seat in enumerate(self._sheriff_order):
+                status = "done" if i < self._sheriff_index else (
+                    "current" if i == self._sheriff_index else "pending")
+                slots.append({"label": str(seat), "status": status})
+            remaining = sum(
+                1 for s in slots if s["status"] != "done")
+            return {"phase": "sheriff", "day": day,
+                    "remaining": remaining, "slots": slots}
+
         if self._hunter_queue:
             slots = [
                 {"label": str(q["seat"]), "status": "current"}
@@ -210,6 +235,7 @@ class GameEngine:
             return self._pending
 
         while True:
+            # 对局已经分出胜负时不再处理任何行动（包括已入队的猎人开枪）
             if self._finished or not self._started:
                 return None
 
@@ -224,6 +250,17 @@ class GameEngine:
                     self._settle_night()
                     if self._finished:
                         return None
+                    if self._should_elect_sheriff():
+                        self._begin_sheriff_election()
+                    else:
+                        self._start_day_skills()
+                    continue
+                self._pending = req
+                return req
+
+            if self._phase == "sheriff":
+                req = self._next_sheriff_action()
+                if req is None:
                     self._start_day_skills()
                     continue
                 self._pending = req
@@ -288,15 +325,9 @@ class GameEngine:
             elif self._night_pending:
                 self._night_pending.popleft()
             if not self._night_pending:
-                # 狼刀 per_night > 1：同一个人继续提交下一次
-                if (target is not None
-                        and self._night_repeat_left > 0
-                        and self._night_current
-                        and self._night_current["team"]):
-                    self._night_repeat_left -= 1
-                    self._night_pending = deque([seat])
-                else:
-                    self._night_index += 1
+                # 狼人每晚固定只能开一刀（同一技能的狼人共享一个行动槽）；
+                # 拥有不同击杀技能的狼人会在夜晚顺序中各自占槽。
+                self._night_index += 1
             self._pending = None
             return True
 
@@ -326,7 +357,201 @@ class GameEngine:
             self._pending = None
             return True
 
+        if kind == "sheriff_signup":
+            if target is not None:
+                self._sheriff_candidates.append(seat)
+            self._sheriff_index += 1
+            self._pending = None
+            return True
+
+        if kind == "sheriff_vote":
+            self._sheriff_votes[seat] = target
+            self.state.push_event(make_event(
+                EVENT_SHERIFF_VOTE_CAST,
+                self.state.day, PHASE_SHERIFF,
+                actor=seat, target=target,
+                payload={"round": self._sheriff_round},
+            ))
+            self._sheriff_index += 1
+            self._pending = None
+            return True
+
         return False
+
+    # ==================== 警长竞选 ====================
+    def _should_elect_sheriff(self):
+        if self._sheriff_done or self.state.day != 1:
+            return False
+        rules = get_sheriff_rules(self.state.rules)
+        return bool(rules.get("enabled", False))
+
+    def _begin_sheriff_election(self):
+        self._phase = "sheriff"
+        self.state.phase = PHASE_SHERIFF
+        self._sheriff_candidates = []
+        self._sheriff_pk = []
+        self._sheriff_votes = {}
+        self._sheriff_round = 1
+        self._sheriff_stage = "signup"
+        self._sheriff_index = 0
+        self._sheriff_order = sorted(
+            p.seat for p in self.state.alive_players())
+        self._sheriff_targets = []
+        self.state.push_event(make_event(
+            EVENT_PHASE_CHANGE, self.state.day, PHASE_SHERIFF,
+            payload={"detail": "sheriff_start"},
+        ))
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_START, self.state.day, PHASE_SHERIFF,
+            payload={"seats": list(self._sheriff_order)},
+        ))
+
+    def _next_sheriff_action(self):
+        while True:
+            if self._sheriff_stage == "done":
+                return None
+
+            if self._sheriff_stage == "signup":
+                while self._sheriff_index < len(self._sheriff_order):
+                    seat = self._sheriff_order[self._sheriff_index]
+                    player = self.state.by_seat(seat)
+                    if player is None or not player.alive:
+                        self._sheriff_index += 1
+                        continue
+                    return {
+                        "type": "sheriff_signup",
+                        "ability": None,
+                        "team": False,
+                        "seats": [seat],
+                        "targets": [seat],
+                        "allow_skip": True,
+                        "role_name": "",
+                        "day": self.state.day,
+                        "phase": "sheriff",
+                        "step": "signup",
+                    }
+                self._after_sheriff_signup()
+                continue
+
+            if self._sheriff_stage in ("vote", "pk_vote"):
+                allow_abstain = bool(
+                    self._vote_rules().get("allow_abstain", True))
+                while self._sheriff_index < len(self._sheriff_order):
+                    seat = self._sheriff_order[self._sheriff_index]
+                    voter = self.state.by_seat(seat)
+                    if (voter is None or not voter.alive
+                            or not voter.can_vote):
+                        self._sheriff_index += 1
+                        continue
+                    targets = [
+                        s for s in self._sheriff_targets
+                        if (self.state.by_seat(s) is not None
+                            and self.state.by_seat(s).alive)
+                    ]
+                    if not targets:
+                        self._sheriff_index += 1
+                        continue
+                    return {
+                        "type": "sheriff_vote",
+                        "ability": None,
+                        "team": False,
+                        "seats": [seat],
+                        "targets": targets,
+                        "allow_skip": allow_abstain or not targets,
+                        "role_name": "",
+                        "day": self.state.day,
+                        "phase": "sheriff",
+                        "step": self._sheriff_stage,
+                        "round": self._sheriff_round,
+                        "pk": self._sheriff_stage == "pk_vote",
+                    }
+                self._settle_sheriff_votes()
+                continue
+
+            return None
+
+    def _after_sheriff_signup(self):
+        candidates = sorted(set(self._sheriff_candidates))
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_CANDIDATES, self.state.day, PHASE_SHERIFF,
+            payload={"candidates": candidates},
+        ))
+        if not candidates:
+            self._finish_sheriff(None, "no_candidate")
+            return
+        if len(candidates) == 1:
+            self._finish_sheriff(candidates[0], "single_candidate")
+            return
+        self._begin_sheriff_vote(candidates, round_no=1)
+
+    def _begin_sheriff_vote(self, candidates, round_no):
+        candidates = sorted(set(candidates))
+        self._sheriff_round = round_no
+        if round_no == 1:
+            self._sheriff_stage = "vote"
+            excluded = set(candidates)   # 上警玩家不参与警长投票
+        else:
+            self._sheriff_stage = "pk_vote"
+            # PK 后仅台下玩家可投票（PK 台上的候选人不投票）
+            excluded = set(candidates)
+        self._sheriff_targets = candidates
+        self._sheriff_order = sorted(
+            p.seat for p in self.state.alive_players()
+            if p.can_vote and p.seat not in excluded
+        )
+        self._sheriff_index = 0
+        self._sheriff_votes = {}
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_VOTE_START, self.state.day, PHASE_SHERIFF,
+            payload={"round": round_no, "candidates": candidates,
+                     "voters": list(self._sheriff_order)},
+        ))
+
+    def _begin_sheriff_pk(self, tied):
+        self._sheriff_pk = sorted(set(tied))
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_PK, self.state.day, PHASE_SHERIFF,
+            payload={"candidates": list(self._sheriff_pk)},
+        ))
+        self._begin_sheriff_vote(self._sheriff_pk, round_no=2)
+
+    def _settle_sheriff_votes(self):
+        counts = {}
+        for voter, target in self._sheriff_votes.items():
+            if target is None:
+                continue
+            counts[target] = counts.get(target, 0) + 1
+        top = []
+        if counts:
+            max_v = max(counts.values())
+            top = sorted(seat for seat, cnt in counts.items()
+                         if cnt == max_v)
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_RESULT, self.state.day, PHASE_SHERIFF,
+            payload={"kind": "round", "round": self._sheriff_round,
+                     "counts": {str(k): v for k, v in counts.items()},
+                     "votes": {str(k): v for k, v in self._sheriff_votes.items()},
+                     "top": top},
+        ))
+        if len(top) == 1:
+            self._finish_sheriff(top[0], "elected")
+            return
+        if self._sheriff_round == 1:
+            # 第一轮平票：进入 PK 台
+            pk = top if top else list(self._sheriff_targets)
+            self._begin_sheriff_pk(pk)
+            return
+        # PK 仍平票：取消警长身份
+        self._finish_sheriff(None, "pk_tie")
+
+    def _finish_sheriff(self, seat, reason):
+        self._sheriff_done = True
+        self._sheriff_stage = "done"
+        self.state.sheriff_seat = seat
+        self.state.push_event(make_event(
+            EVENT_SHERIFF_RESULT, self.state.day, PHASE_SHERIFF,
+            payload={"kind": "final", "sheriff": seat, "reason": reason},
+        ))
 
     # ==================== 夜晚 ====================
     def _begin_night(self):
@@ -391,18 +616,8 @@ class GameEngine:
                 "team": team,
                 "seats": alive_seats,
             }
-            # 团队技能（狼刀）可用 per_night 连续提交多次
+            # 团队技能（狼刀）每晚上限一次；不同击杀技能各自独立成槽
             self._night_repeat_left = 0
-            if team:
-                actor = self.state.by_seat(alive_seats[0])
-                try:
-                    per_night = int(
-                        actor.params(ability, "per_night", 1)
-                        if actor else 1
-                    )
-                except (TypeError, ValueError):
-                    per_night = 1
-                self._night_repeat_left = max(0, per_night - 1)
 
             if team:
                 self._night_pending = deque([alive_seats[0]])
@@ -606,6 +821,12 @@ class GameEngine:
         conflict = bool(
             (self.state.rules or {}).get("guard_heal_conflict", False))
 
+        # 天亮了事件先于出局公告推送，界面可据此按「天亮了 → 昨晚出局」顺序提示
+        self.state.push_event(make_event(
+            EVENT_PHASE_CHANGE, self.state.day, PHASE_DAY,
+            payload={"detail": "dawn"},
+        ))
+
         # 狼人击杀：被守护或被救 → 存活；若规则要求"同守同救死亡"则冲突时死亡
         for seat in wolf_targets:
             guarded = seat in guard_targets
@@ -677,6 +898,13 @@ class GameEngine:
             target=player.seat,
             payload={"cause": cause},
         ))
+        if self.state.sheriff_seat == player.seat:
+            self.state.sheriff_seat = None
+            self.state.push_event(make_event(
+                EVENT_SHERIFF_REMOVED, self.state.day, phase,
+                target=player.seat,
+                payload={"cause": cause},
+            ))
         self._maybe_queue_hunter(player, cause)
         return True
 
@@ -892,10 +1120,19 @@ class GameEngine:
         tie_mode = rules.get("tie_mode", "no_exile")
 
         counts = {}
+        sheriff = self.state.sheriff_seat
+        sheriff_weight = 1.0
+        try:
+            sheriff_weight = float(
+                get_sheriff_rules(self.state.rules).get("vote_weight", 1.5))
+        except (TypeError, ValueError):
+            sheriff_weight = 1.5
         for voter, target in votes.items():
             if target is None:
                 continue
-            counts[target] = counts.get(target, 0) + 1
+            weight = sheriff_weight if (
+                sheriff is not None and voter == sheriff) else 1.0
+            counts[target] = counts.get(target, 0) + weight
 
         top = []
         if counts:
