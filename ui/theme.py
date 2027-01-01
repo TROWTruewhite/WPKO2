@@ -13,29 +13,32 @@ import re
 
 # ==================== 调色板定义 ====================
 _LIGHT = {
-    "INK": "#1a1d24",
-    "BODY": "#3a3d44",
-    "MUTED": "#6a6d74",
-    "SUBTLE": "#909098",
-    "FAINT": "#b0b3ba",
+    # 文字：深蓝灰比纯灰更柔和，层级更清晰
+    "INK": "#1c2230",
+    "BODY": "#3d4654",
+    "MUTED": "#687382",
+    "SUBTLE": "#8b96a6",
+    "FAINT": "#aeb7c4",
 
-    "ACCENT": "#5b8def",
-    "ACCENT_DARK": "#2f5fc9",
-    "ACCENT_SOFT": "#eef3fd",
-    "ACCENT_HOVER": "#f4f8ff",
-    "ACCENT_EDGE": "rgba(91, 141, 239, 120)",
+    # 主色：比原来的亮蓝更沉稳一点，长时间看不刺眼
+    "ACCENT": "#4f7fe6",
+    "ACCENT_DARK": "#2c57b8",
+    "ACCENT_SOFT": "#e8f0fc",
+    "ACCENT_HOVER": "#f1f6fe",
+    "ACCENT_EDGE": "rgba(79, 127, 230, 120)",
 
+    # 表面：页面底用带一点蓝灰的柔白，白色卡片浮在上面更有层次
     "CARD_BG": "#ffffff",
-    "TILE_BG": "#f5f6f8",
-    "CANVAS": "#ffffff",
-    "CARD_BORDER": "rgba(0, 0, 0, 15)",
-    "CARD_BORDER_SOFT": "rgba(0, 0, 0, 10)",
-    "DIVIDER_BG": "rgba(0, 0, 0, 30)",
-    "DIVIDER_SOFT": "rgba(0, 0, 0, 20)",
+    "TILE_BG": "#eef1f6",
+    "CANVAS": "#f3f5f9",
+    "CARD_BORDER": "rgba(30, 45, 66, 26)",
+    "CARD_BORDER_SOFT": "rgba(30, 45, 66, 16)",
+    "DIVIDER_BG": "rgba(30, 45, 66, 36)",
+    "DIVIDER_SOFT": "rgba(30, 45, 66, 22)",
 
-    "DANGER": "#d13b3f",
-    "SUCCESS": "#2e9e5b",
-    "WARNING": "#e0a030",
+    "DANGER": "#cf3d45",
+    "SUCCESS": "#2f9a62",
+    "WARNING": "#d18f24",
 }
 
 _DARK = {
@@ -314,7 +317,7 @@ QPushButton:checked {{
 """
     EMPTY_BADGE_QSS = f"""
 QLabel {{
-    background: rgba(91, 141, 239, 26);
+    background: rgba(79, 127, 230, 26);
     color: {ACCENT};
     border-radius: 28px;
     font-size: 24px;
@@ -424,6 +427,116 @@ _DARK_BORDER_MAP = {
 }
 
 
+# 历史硬编码浅色 → 优化后的白天配色（只在白天模式下转换，不动纯白卡片）
+_LIGHT_TEXT_MAP = {
+    "#1a1d24": "#1c2230",
+    "#3a3d44": "#3d4654",
+    "#3a4d61": "#41546b",
+    "#4a4f59": "#4b5565",
+    "#5a5d64": "#647082",
+    "#5a6577": "#647082",
+    "#6a6d74": "#687382",
+    "#7a7d85": "#7a8595",
+    "#7a7f8a": "#7a8595",
+    "#8a8d94": "#8b96a6",
+    "#8b919b": "#8b96a6",
+    "#909098": "#8b96a6",
+    "#b0b3ba": "#aeb7c4",
+    "#c0c3ca": "#b6c0cc",
+    "#c9cdd6": "#cfd7e2",
+    "#d0d3d8": "#c5cedb",
+    "#2f5fc9": "#2c57b8",
+    "#3d6fd0": "#2c57b8",
+    "#3d7ce0": "#3d6fd8",
+    "#2e7d43": "#2f8a58",
+    "#2e9e5b": "#2f9a62",
+    "#a81f28": "#a52c35",
+    "#c0392b": "#c23d3f",
+    "#d13b3f": "#cf3d45",
+    "#5b8def": "#4f7fe6",
+    "#e0484d": "#d6454b",
+    "#4a4f59 ": "#4b5565",
+}
+
+_LIGHT_BG_MAP = {
+    "#fafbfc": "#f7f9fc",
+    "#f8f9fb": "#f3f6fa",
+    "#f7f8fa": "#f1f4f9",
+    "#f7f8fc": "#f1f4f9",
+    "#f5f8fb": "#f1f4f9",
+    "#f5f6f8": "#eef1f6",
+    "#f4f6f9": "#f1f4f9",
+    "#f4f8ff": "#f1f6fe",
+    "#f3f4f6": "#eef1f6",
+    "#f0f5fc": "#eaf2fd",
+    "#f0f1f3": "#eceff4",
+    "#eef3fd": "#e8f0fc",
+    "#eef1f5": "#e9edf3",
+    "#e9eff7": "#e9eef6",
+    "#eef0f3": "#e9edf3",
+    "#eef0f4": "#eceff4",
+    "#e9eef8": "#e9eef6",
+    "#e9eef7": "#e9eef6",
+    "#eaf0f6": "#e8edf5",
+    "#e6f2ee": "#e6f3ec",
+    "#fdecec": "#fdeeee",
+    "#fff7f7": "#fef3f3",
+    "#fff4e8": "#fdf3e6",
+    "#e8f5ee": "#e8f4ee",
+    "#5b8def": "#4f7fe6",
+    "#0f1116": "#2c57b8",
+}
+
+_LIGHT_BORDER_MAP = {
+    "#c9cdd6": "#cfd7e2",
+    "#e0e6ee": "#dde4ee",
+    "#d3d7df": "#d7dee8",
+    "#d9dce3": "#d7dee8",
+    "#c0c3ca": "#c4ccd8",
+    "#e8eaee": "#e3e8f0",
+    "#5b8def": "#4f7fe6",
+    "#d13b3f": "#cf3d45",
+}
+
+
+def _replace_colors_light(value, kind):
+    mapping = {
+        "text": _LIGHT_TEXT_MAP,
+        "background": _LIGHT_BG_MAP,
+        "border": _LIGHT_BORDER_MAP,
+    }.get(kind, _LIGHT_TEXT_MAP)
+
+    def repl(m):
+        token = m.group(0)
+        low = token.lower()
+        if low.startswith("rgba") or low.startswith("rgb("):
+            return token
+        if low.startswith("#"):
+            return mapping.get(low, token)
+        return token
+
+    return re.sub(r"#[0-9a-fA-F]{6}\b|rgba?\([^)]*\)", repl, value)
+
+
+def _translate_decl_value_light(prop, value):
+    # 主按钮的深灰渐变在白天模式统一换成蓝色渐变，避免和浅色底打架
+    if "background" in prop and "qlineargradient" in value.lower():
+        low = value.lower()
+        if "#2c303b" in low and "#1a1d24" in low:
+            return ("qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+                    " stop:0 #5a8df0, stop:1 #3f6fd8)")
+        if "#3b4150" in low and "#262a34" in low:
+            return ("qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+                    " stop:0 #6b9bf3, stop:1 #4f7fe6)")
+    if "border" in prop or prop.startswith("outline"):
+        return _replace_colors_light(value, "border")
+    if "background" in prop:
+        return _replace_colors_light(value, "background")
+    if "color" in prop:
+        return _replace_colors_light(value, "text")
+    return _replace_colors_light(value, "text")
+
+
 def _map_rgba(value, kind):
     m = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$",
                  value.strip())
@@ -488,14 +601,18 @@ _DECL_RE = re.compile(
 
 
 def translate_qss(qss):
-    """把浅色 QSS 转换成当前主题（仅深色模式执行）"""
-    if not qss or not is_dark():
+    """把历史硬编码 QSS 转换成当前主题：深色→黑夜配色，浅色→优化后的白天配色"""
+    if not qss:
         return qss
+    dark = is_dark()
 
     def repl(m):
         prop = m.group(1).lower()
-        return m.group(1) + m.group(2) + _translate_decl_value(
-            prop, m.group(3))
+        if dark:
+            value = _translate_decl_value(prop, m.group(3))
+        else:
+            value = _translate_decl_value_light(prop, m.group(3))
+        return m.group(1) + m.group(2) + value
 
     try:
         return _DECL_RE.sub(repl, qss)
@@ -504,15 +621,24 @@ def translate_qss(qss):
 
 
 def translate_html(html):
-    """日志详情等 HTML 片段：深色下做同样的颜色转换"""
-    if not html or not is_dark():
+    """日志详情等 HTML 片段：按当前主题做同样的颜色转换"""
+    if not html:
         return html
     try:
+        if is_dark():
+            return re.sub(
+                r"#[0-9a-fA-F]{6}\b",
+                lambda m: _DARK_TEXT_MAP.get(
+                    m.group(0).lower(),
+                    _DARK_BG_MAP.get(m.group(0).lower(), m.group(0)),
+                ),
+                html,
+            )
         return re.sub(
             r"#[0-9a-fA-F]{6}\b",
-            lambda m: _DARK_TEXT_MAP.get(
+            lambda m: _LIGHT_TEXT_MAP.get(
                 m.group(0).lower(),
-                _DARK_BG_MAP.get(m.group(0).lower(), m.group(0)),
+                _LIGHT_BG_MAP.get(m.group(0).lower(), m.group(0)),
             ),
             html,
         )
@@ -533,7 +659,7 @@ def install_qss_patch():
     orig_set_style = QWidget.setStyleSheet
 
     def _set_style(self, sheet):
-        if sheet and is_dark():
+        if sheet:
             sheet = translate_qss(sheet)
         return orig_set_style(self, sheet)
 
@@ -542,7 +668,7 @@ def install_qss_patch():
     orig_set_html = QTextBrowser.setHtml
 
     def _set_html(self, html):
-        if html and is_dark():
+        if html:
             html = translate_html(html)
         return orig_set_html(self, html)
 
