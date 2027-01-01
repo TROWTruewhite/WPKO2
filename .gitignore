@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.vscode/
+.qoder-input-images/
+logs/
+*.log
+
+# 本地运行数据与个人配置
+accounts.json
+config.json
+characters.json
+boards.json
+logs.json

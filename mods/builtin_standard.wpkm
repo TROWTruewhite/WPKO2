@@ -1,0 +1,221 @@
+{
+  "magic": "WPKM",
+  "version": "1.0",
+  "meta": {
+    "id": "builtin_standard",
+    "name": "标准角色包",
+    "author": "WPKO2",
+    "description": "内置 8 个角色 + 2 个板子（含白痴 / 骑士与模组规则示例），可在 CON 里直接使用",
+    "created": "2026-12-13",
+    "requires": {"engine": ">=0.1"}
+  },
+  "characters": [
+    {
+      "id": "werewolf",
+      "name": "狼人",
+      "camp": "狼人阵营",
+      "desc": "每晚与同伴共同袭击一名玩家。狼人阵营的核心角色，需要在白天伪装成好人。",
+      "tags": ["attack", "night", "open_eye"],
+      "abilities": ["wolf_chat", "wolf_kill"],
+      "params": {
+        "wolf_kill": {"per_night": 1, "chat": true}
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "villager",
+      "name": "村民",
+      "camp": "好人阵营",
+      "desc": "没有特殊能力的普通村民。依靠推理、发言和投票帮助好人阵营找出狼人。",
+      "tags": ["close_eye", "day"],
+      "abilities": [],
+      "params": {},
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "seer",
+      "name": "预言家",
+      "camp": "好人阵营",
+      "desc": "每晚可以查验一名玩家的阵营。是好人阵营最重要的信息来源之一。",
+      "tags": ["info", "night", "open_eye"],
+      "abilities": ["seer_check"],
+      "params": {
+        "seer_check": {"frequency": "nightly"}
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "witch",
+      "name": "女巫",
+      "camp": "好人阵营",
+      "desc": "拥有一瓶解药和一瓶毒药。解药可以救活夜晚被袭击的玩家，毒药可以毒杀一名玩家。",
+      "tags": ["heal", "attack", "night", "open_eye"],
+      "abilities": ["witch_heal", "witch_poison"],
+      "params": {
+        "witch_heal":   {"uses": 1, "first_night_self_heal": false},
+        "witch_poison": {"uses": 1, "can_self_poison": false}
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "hunter",
+      "name": "猎人",
+      "camp": "好人阵营",
+      "desc": "死亡时可以开枪带走一名玩家。即使被狼人袭击或被投票出局也能反击。",
+      "tags": ["attack", "day"],
+      "abilities": ["hunter_shoot"],
+      "params": {
+        "hunter_shoot": {
+          "on_night_death": true,
+          "on_vote_death": true,
+          "poison_blocks": false
+        }
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "guard",
+      "name": "守卫",
+      "camp": "好人阵营",
+      "desc": "每晚可以守护一名玩家，使其当晚不会被狼人袭击。不能连续两晚守护同一名玩家。",
+      "tags": ["protect", "night", "open_eye"],
+      "abilities": ["guard_protect"],
+      "params": {
+        "guard_protect": {
+          "can_guard_self": true,
+          "cannot_repeat_target": true
+        }
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "idiot",
+      "name": "白痴",
+      "camp": "好人阵营",
+      "desc": "被投票出局时可以翻牌，翻牌后不会被投死，但失去投票权。",
+      "tags": ["day"],
+      "abilities": ["idiot_flip"],
+      "params": {
+        "idiot_flip": {"uses": 1, "lose_vote": true,
+                       "immune_after_reveal": true}
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "knight",
+      "name": "骑士",
+      "camp": "好人阵营",
+      "desc": "白天可以决斗一名玩家，若对方是狼人则对方出局，否则骑士自己出局。",
+      "tags": ["attack", "day"],
+      "abilities": ["knight_duel"],
+      "params": {
+        "knight_duel": {"uses": 1}
+      },
+      "meta": {"version": 1, "author": "WPKO2"}
+    }
+  ],
+  "boards": [
+    {
+      "id": "standard_12",
+      "name": "12 人标准局",
+      "desc": "经典 12 人板子：4 狼人、4 村民、预言家、女巫、猎人、守卫。",
+      "stars": 3,
+      "tags": ["good_priority"],
+      "roles": [
+        {"role": {"id": "werewolf", "name": "狼人", "camp": "狼人阵营",
+                  "desc": "每晚与同伴共同袭击一名玩家。",
+                  "tags": ["attack", "night", "open_eye"],
+                  "abilities": ["wolf_chat", "wolf_kill"],
+                  "params": {"wolf_kill": {"per_night": 1, "chat": true}}}, "count": 4},
+        {"role": {"id": "villager", "name": "村民", "camp": "好人阵营",
+                  "desc": "没有特殊能力的普通村民。",
+                  "tags": ["close_eye", "day"], "abilities": [], "params": {}}, "count": 4},
+        {"role": {"id": "seer", "name": "预言家", "camp": "好人阵营",
+                  "desc": "每晚可以查验一名玩家的阵营。",
+                  "tags": ["info", "night", "open_eye"],
+                  "abilities": ["seer_check"],
+                  "params": {"seer_check": {"frequency": "nightly"}}}, "count": 1},
+        {"role": {"id": "witch", "name": "女巫", "camp": "好人阵营",
+                  "desc": "拥有一瓶解药和一瓶毒药。",
+                  "tags": ["heal", "attack", "night", "open_eye"],
+                  "abilities": ["witch_heal", "witch_poison"],
+                  "params": {"witch_heal": {"uses": 1, "first_night_self_heal": false},
+                             "witch_poison": {"uses": 1, "can_self_poison": false}}}, "count": 1},
+        {"role": {"id": "hunter", "name": "猎人", "camp": "好人阵营",
+                  "desc": "死亡时可以开枪带走一名玩家。",
+                  "tags": ["attack", "day"],
+                  "abilities": ["hunter_shoot"],
+                  "params": {"hunter_shoot": {"on_night_death": true,
+                                              "on_vote_death": true,
+                                              "poison_blocks": false}}}, "count": 1},
+        {"role": {"id": "guard", "name": "守卫", "camp": "好人阵营",
+                  "desc": "每晚可以守护一名玩家，不能连守同一人。",
+                  "tags": ["protect", "night", "open_eye"],
+                  "abilities": ["guard_protect"],
+                  "params": {"guard_protect": {"can_guard_self": true,
+                                               "cannot_repeat_target": true}}}, "count": 1}
+      ],
+      "meta": {"version": 1, "author": "WPKO2"}
+    },
+    {
+      "id": "idiot_knight_12",
+      "name": "白痴骑士局",
+      "desc": "12 人进阶板：3 狼人、4 村民、预言家、女巫、猎人、白痴、骑士。",
+      "stars": 3,
+      "tags": ["good_priority"],
+      "roles": [
+        {"role": {"id": "werewolf", "name": "狼人", "camp": "狼人阵营",
+                  "desc": "每晚与同伴共同袭击一名玩家。",
+                  "tags": ["attack", "night", "open_eye"],
+                  "abilities": ["wolf_chat", "wolf_kill"],
+                  "params": {"wolf_kill": {"per_night": 1, "chat": true}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 3},
+        {"role": {"id": "villager", "name": "村民", "camp": "好人阵营",
+                  "desc": "没有特殊能力的普通村民。",
+                  "tags": ["close_eye", "day"], "abilities": [],
+                  "params": {},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 4},
+        {"role": {"id": "seer", "name": "预言家", "camp": "好人阵营",
+                  "desc": "每晚可以查验一名玩家的阵营。",
+                  "tags": ["info", "night", "open_eye"],
+                  "abilities": ["seer_check"],
+                  "params": {"seer_check": {"frequency": "nightly"}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 1},
+        {"role": {"id": "witch", "name": "女巫", "camp": "好人阵营",
+                  "desc": "拥有一瓶解药和一瓶毒药。",
+                  "tags": ["heal", "attack", "night", "open_eye"],
+                  "abilities": ["witch_heal", "witch_poison"],
+                  "params": {
+                      "witch_heal": {"uses": 1, "first_night_self_heal": false},
+                      "witch_poison": {"uses": 1, "can_self_poison": false}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 1},
+        {"role": {"id": "hunter", "name": "猎人", "camp": "好人阵营",
+                  "desc": "死亡时可以开枪带走一名玩家。",
+                  "tags": ["attack", "day"],
+                  "abilities": ["hunter_shoot"],
+                  "params": {"hunter_shoot": {"on_night_death": true,
+                                              "on_vote_death": true,
+                                              "poison_blocks": false}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 1},
+        {"role": {"id": "idiot", "name": "白痴", "camp": "好人阵营",
+                  "desc": "被投票出局时可以翻牌，翻牌后不会被投死，但失去投票权。",
+                  "tags": ["day"],
+                  "abilities": ["idiot_flip"],
+                  "params": {"idiot_flip": {"uses": 1, "lose_vote": true,
+                                            "immune_after_reveal": true}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 1},
+        {"role": {"id": "knight", "name": "骑士", "camp": "好人阵营",
+                  "desc": "白天可以决斗一名玩家，若对方是狼人则对方出局，否则骑士自己出局。",
+                  "tags": ["attack", "day"],
+                  "abilities": ["knight_duel"],
+                  "params": {"knight_duel": {"uses": 1}},
+                  "meta": {"version": 1, "author": "WPKO2"}}, "count": 1}
+      ],
+      "meta": {"version": 1, "author": "WPKO2"}
+    }
+  ],
+  "rules": {
+    "win": {"mode": "side"},
+    "guard_heal_conflict": false
+  }
+}
