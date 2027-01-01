@@ -18,8 +18,13 @@ from .protocol import (
     DISCOVERY_PORT, MAX_NAME_LEN, MAX_PIN_LEN, PROTOCOL_VERSION, clean_tags,
     encode_message, decode_message, split_messages, make_room_info,
     make_join_ok, make_join_pending, make_error, make_room_state,
-    make_chat_message, make_chat_reject, make_kicked, make_room_closed,
+    make_chat_message, make_chat_reject, make_report_ack, make_kicked,
+    make_room_closed,
 )
+
+# 对局每步行动倒计时：默认 30 秒；白天放逐投票每人 15 秒
+ACTION_TIMEOUT_SEC = 30
+VOTE_TIMEOUT_SEC = 15
 
 DEFAULT_ROOM_SETTINGS = {
     "allow_mic": True,
@@ -53,6 +58,7 @@ class RoomServer(QObject):
     state_changed = Signal(dict)     # 房间状态（host UI 用）
     chat_received = Signal(dict)     # 客户端的聊天 / 系统事件（host UI 用）
     join_requested = Signal(int)     # 关闭「自由加入」时，新玩家的加入申请（请求 id）
+    report_received = Signal(dict)   # 收到玩家举报（仅房主界面可见）
 
     def __init__(self, room_name, port, pin="", parent=None, host_name="",
                  board=None, tags=None, settings=None):
@@ -69,6 +75,11 @@ class RoomServer(QObject):
         self._board = copy.deepcopy(board) if isinstance(board, dict) else None
         self._tags = clean_tags(tags)
         self._blacklist = []      # [{"name": str, "ip": str}, ...] 房间黑名单
+        self._reports = []        # 房间内举报记录（仅房主可查）
+        self._turn_total = 0      # 当前步骤倒计时总秒数（0 表示未计时）
+        self._turn_timer = QTimer(self)
+        self._turn_timer.setSingleShot(True)
+        self._turn_timer.timeout.connect(self._on_turn_timeout)
         self._pending = {}        # QTcpSocket -> {"id": int, "name": str}（待房主审批）
         self._pending_seq = 0
         self._started = False
@@ -185,6 +196,12 @@ class RoomServer(QObject):
         self._game_events_seen = 0
         self._absent_seats = set()
         self._blacklist = []
+        self._reports = []
+        try:
+            self._turn_timer.stop()
+        except RuntimeError:
+            pass
+        self._turn_total = 0
         for sock in list(self._buffers.keys()):
             self._drop_client(sock)
         self._pending.clear()
@@ -426,6 +443,15 @@ class RoomServer(QObject):
                 acting = [int(s) for s in (req.get("seats") or [])]
             except (TypeError, ValueError):
                 acting = []
+        timeout_total = 0
+        timeout_left = 0.0
+        if not finished and isinstance(req, dict) and self._turn_timer.isActive():
+            timeout_total = int(self._turn_total)
+            try:
+                timeout_left = max(
+                    0.0, self._turn_timer.remainingTime() / 1000.0)
+            except RuntimeError:
+                timeout_left = 0.0
         return {
             "started": True,
             "active": not finished,
@@ -433,6 +459,8 @@ class RoomServer(QObject):
             "day": int(state.day),
             "phase": phase,
             "acting": acting,
+            "timeout_total": timeout_total,
+            "timeout_left": round(timeout_left, 2),
             "alive": [p.seat for p in state.players if p.alive],
             "dead": [
                 {"seat": p.seat, "name": p.name, "role": p.role_name}
@@ -566,7 +594,57 @@ class RoomServer(QObject):
         self._game_req = engine.next_action()
         self._resolve_absent_actions()
         self._process_game_events()
+        self._restart_turn_timer()
         self._broadcast_state()
+
+    # ==================== 每步行动倒计时 ====================
+    @staticmethod
+    def _timeout_for_request(req):
+        """白天放逐投票每人 15 秒，其余行动默认 30 秒"""
+        if isinstance(req, dict) and req.get("type") == "vote":
+            return VOTE_TIMEOUT_SEC
+        return ACTION_TIMEOUT_SEC
+
+    def _restart_turn_timer(self):
+        try:
+            self._turn_timer.stop()
+        except RuntimeError:
+            return
+        req = self._game_req
+        if (not self._running or not self._game_active()
+                or not isinstance(req, dict) or not (req.get("seats") or [])):
+            self._turn_total = 0
+            return
+        total = self._timeout_for_request(req)
+        self._turn_total = total
+        self._turn_timer.start(int(total * 1000))
+
+    def _on_turn_timeout(self):
+        """超时未行动：自动跳过（强制行动则取第一个可选目标）并进入下一步"""
+        if not self._running or not self._game_active():
+            return
+        req = self._game_req
+        if not isinstance(req, dict) or not (req.get("seats") or []):
+            return
+        try:
+            seat = int(req["seats"][0])
+        except (TypeError, ValueError):
+            return
+        target = None
+        if not req.get("allow_skip"):
+            targets = req.get("targets") or []
+            target = targets[0] if targets else None
+        log.info("行动超时：%s 座位 %s（%s），自动处理",
+                 self._name, seat, req.get("type"))
+        try:
+            self.broadcast_system(
+                tr("kill_game_timeout_notice", seat=seat),
+                include_host_ui=True)
+        except RuntimeError:
+            pass
+        if not self.submit_game_action(seat, target):
+            self._restart_turn_timer()
+            self._broadcast_state()
 
     def _resolve_absent_actions(self):
         """掉线 / 被踢座位轮到行动时自动跳过（强制行动则随机选一个目标），避免卡局"""
@@ -895,8 +973,12 @@ class RoomServer(QObject):
             return True
         return self._seat_is_wolf(1)
 
-    def send_chat(self, seat, text, channel="public", name=""):
-        """玩家发言（房主座位 1 与客户端共用）：成功返回 (True, "")，失败返回 (False, 原因码)"""
+    def send_chat(self, seat, text, channel="public", name="", kind="text"):
+        """玩家发言 / 发表情（房主座位 1 与客户端共用）：
+
+        成功返回 (True, "")，失败返回 (False, 原因码)
+        kind: "text" 普通文本 / "sticker" 表情（发送时按大图显示）
+        """
         text = str(text or "").strip()[:MAX_CHAT_LEN]
         if not text:
             return False, "empty"
@@ -915,7 +997,7 @@ class RoomServer(QObject):
         name = name or tr("kill_room_guest_name", n=int(seat))
         msg = make_chat_message(
             text, name=name, seat=int(seat), channel=channel,
-            time_text=datetime.now().strftime("%H:%M"))
+            time_text=datetime.now().strftime("%H:%M"), kind=kind)
         self._broadcast_chat(msg)
         if self._host_can_see_channel(channel):
             try:
@@ -923,6 +1005,51 @@ class RoomServer(QObject):
             except RuntimeError:
                 pass
         return True, ""
+
+    # ==================== 玩家举报 ====================
+    REPORT_REASONS = ("cheat", "profanity", "afk", "grief", "other")
+
+    def submit_report(self, reporter_seat, target, reason, detail=""):
+        """记录一条举报：仅通知房主界面；举报方由调用处单独回执"""
+        if not self._running:
+            return False, None
+        try:
+            reporter_seat = int(reporter_seat)
+            target = int(target)
+        except (TypeError, ValueError):
+            return False, None
+        names = dict(self._occupied_seats())
+        if reporter_seat not in names or target not in names:
+            return False, None
+        if target == reporter_seat:
+            return False, None
+        reason = str(reason or "other")
+        if reason not in self.REPORT_REASONS:
+            reason = "other"
+        detail = str(detail or "").strip()[:100]
+        report = {
+            "reporter_seat": reporter_seat,
+            "reporter_name": names.get(reporter_seat, ""),
+            "target_seat": target,
+            "target_name": names.get(target, ""),
+            "reason": reason,
+            "detail": detail,
+            "time": datetime.now().strftime("%H:%M"),
+        }
+        self._reports.append(report)
+        if len(self._reports) > 100:
+            self._reports = self._reports[-100:]
+        log.info("收到举报：%s 举报 %s（%s）",
+                 report["reporter_name"], report["target_name"], reason)
+        try:
+            self.report_received.emit(dict(report))
+        except RuntimeError:
+            pass
+        return True, dict(report)
+
+    @property
+    def reports(self):
+        return [dict(r) for r in self._reports]
 
     def broadcast_system(self, text, include_host_ui=False):
         text = str(text or "").strip()[:MAX_CHAT_LEN]
@@ -986,6 +1113,7 @@ class RoomServer(QObject):
                 self._absent_seats.add(seat)
                 self._resolve_absent_actions()
                 self._process_game_events()
+                self._restart_turn_timer()
             if isinstance(self._vote, dict):
                 (self._vote.get("votes") or {}).pop(seat, None)
                 self._maybe_finish_vote()
@@ -1130,9 +1258,22 @@ class RoomServer(QObject):
             name = info.get("name") or ""
             text = str(msg.get("text") or "").strip()[:MAX_CHAT_LEN]
             channel = str(msg.get("channel") or "public")
-            ok, code = self.send_chat(seat, text, channel, name=name)
+            kind = str(msg.get("kind") or "text")
+            ok, code = self.send_chat(
+                seat, text, channel, name=name, kind=kind)
             if not ok and code and code != "empty":
                 self._send(sock, make_chat_reject(code))
+            return
+
+        if mtype == "report":
+            info = self._clients.get(sock) or {}
+            seat = int(info.get("seat") or 0)
+            ok, _report = self.submit_report(
+                seat, msg.get("target"), msg.get("reason"), msg.get("detail"))
+            if ok:
+                self._send(sock, make_report_ack(
+                    int(msg.get("target") or 0),
+                    str(msg.get("reason") or "other"), True))
             return
 
         if mtype == "vote":

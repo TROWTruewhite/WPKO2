@@ -14,7 +14,7 @@ from PySide6.QtNetwork import QAbstractSocket, QTcpSocket, QHostAddress
 from common.logger import get_logger
 from .protocol import (
     PROTOCOL_VERSION, encode_message, split_messages, make_join,
-    make_chat, make_vote, make_game_action,
+    make_chat, make_vote, make_game_action, make_report,
 )
 
 log = get_logger(__name__)
@@ -31,6 +31,7 @@ class RoomClient(QObject):
     roomState = Signal(dict)       # 房间状态（玩家列表 / 房间设置 / 当前板子）
     chatMessage = Signal(dict)     # 收到聊天或系统消息
     chatRejected = Signal(str)     # 发言被服务器拒绝（夜晚 / 已出局 / 频道限制等）
+    reportAck = Signal(dict)       # 举报已提交给房主（仅举报方收到回执）
     kicked = Signal(str)           # 被房主踢出
     roomClosed = Signal()          # 房主解散房间
 
@@ -132,11 +133,23 @@ class RoomClient(QObject):
         self._timer.start(CONNECT_TIMEOUT_MS)
         self._sock.write(encode_message(make_join(self._pin, self._name)))
 
-    def send_chat(self, text, channel="public"):
+    def send_chat(self, text, channel="public", kind="text"):
         if self._state != self.JOINED or self._sock is None:
             return False
         try:
-            self._sock.write(encode_message(make_chat(text, channel)))
+            self._sock.write(encode_message(make_chat(text, channel, kind)))
+            self._sock.flush()
+            return True
+        except Exception:
+            return False
+
+    def send_report(self, target, reason, detail=""):
+        """向房主举报某位玩家：target 为座位号，reason 为理由码"""
+        if self._state != self.JOINED or self._sock is None:
+            return False
+        try:
+            self._sock.write(encode_message(
+                make_report(target, reason, detail)))
             self._sock.flush()
             return True
         except Exception:
@@ -180,6 +193,8 @@ class RoomClient(QObject):
                     self.chatMessage.emit(msg)
                 elif mtype == "chat_reject":
                     self.chatRejected.emit(str(msg.get("code") or ""))
+                elif mtype == "report_ack":
+                    self.reportAck.emit(dict(msg))
                 elif mtype == "kicked":
                     reason = str(msg.get("reason") or "")
                     self._state = self.IDLE

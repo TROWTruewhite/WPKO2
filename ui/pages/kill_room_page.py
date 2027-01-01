@@ -11,8 +11,10 @@ Kill 联机房间页面：主持视角 / 玩家视角
 
 import copy
 import json
+import math
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QPainter, QPen, QFont, QPainterPath, QLinearGradient,
+    QPixmap, QIcon,
 )
 from PySide6.QtWidgets import (
     QWidget, QLabel, QFrame, QPushButton, QLineEdit, QScrollArea,
@@ -49,6 +52,41 @@ def _qcolor(value):
             except ValueError:
                 pass
     return QColor(s)
+
+
+# ==================== 表情包（大图） ====================
+_STICKER_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+_STICKER_MAX_PX = 120
+
+
+def _sticker_dir():
+    """自定义表情包图片目录：assets/stickers（把图片丢进去即可自动出现在表情面板）"""
+    from common.paths import project_root
+    return os.path.join(project_root(), "assets", "stickers")
+
+
+def _list_sticker_images():
+    try:
+        names = [
+            n for n in os.listdir(_sticker_dir())
+            if os.path.splitext(n)[1].lower() in _STICKER_EXTS
+            and os.path.isfile(os.path.join(_sticker_dir(), n))
+        ]
+    except OSError:
+        return []
+    return sorted(names)
+
+
+def _sticker_image_path(token):
+    """由 sticker 消息内容（img:文件名）解析安全的本机图片路径"""
+    text = str(token or "")
+    if not text.startswith("img:"):
+        return ""
+    name = os.path.basename(text[4:].strip())
+    if not name or os.path.splitext(name)[1].lower() not in _STICKER_EXTS:
+        return ""
+    path = os.path.join(_sticker_dir(), name)
+    return path if os.path.isfile(path) else ""
 
 
 _ABILITY_I18N = {
@@ -1159,7 +1197,8 @@ class KillRoomView(QWidget):
         self._chat_card = None
         self._game_bar = None
         self._emoji_popup = None
-        self._remaining = 10 * 60  # 10 分钟倒计时
+        self._turn_deadline = None   # 当前步骤行动倒计时截止时间（monotonic 秒）
+        self._turn_total = 0
 
         self.setStyleSheet("background: transparent;")
         self._build_ui()
@@ -1178,6 +1217,7 @@ class KillRoomView(QWidget):
             self._server.state_changed.connect(self._on_server_state)
             self._server.chat_received.connect(self._on_server_chat)
             self._server.join_requested.connect(self._on_join_requested)
+            self._server.report_received.connect(self._on_report_received)
             try:
                 self._apply_state(self._server.current_state())
             except Exception:
@@ -1186,6 +1226,7 @@ class KillRoomView(QWidget):
             self._client.roomState.connect(self._on_client_state)
             self._client.chatMessage.connect(self._on_client_chat)
             self._client.chatRejected.connect(self._on_chat_rejected)
+            self._client.reportAck.connect(self._on_report_ack)
             self._client.kicked.connect(self._on_client_kicked)
             state = self._client.current_state()
             if isinstance(state, dict):
@@ -1205,6 +1246,65 @@ class KillRoomView(QWidget):
 
     def _on_client_kicked(self, reason=""):
         self.kickedFromRoom.emit(str(reason or ""))
+
+    # ---------- 举报玩家（仅房主与举报方可见） ----------
+    @staticmethod
+    def _report_reason_text(code):
+        key = {
+            "cheat": "kill_report_reason_cheat",
+            "profanity": "kill_report_reason_profanity",
+            "afk": "kill_report_reason_afk",
+            "grief": "kill_report_reason_grief",
+        }.get(str(code or ""), "kill_report_reason_other")
+        return tr(key)
+
+    def open_report_dialog(self):
+        from .kill_room_dialogs import ReportDialog
+        seats = self.get_seats_info()
+        dlg = ReportDialog(self, seats, self_seat=self._you_seat or 1)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        result = dlg.get_result()
+        if not result:
+            return
+        target, reason, detail = result
+        if self._server is not None:
+            ok, _report = self._server.submit_report(
+                1, target, reason, detail)
+            if not ok:
+                self.toastRequested.emit(tr("kill_report_invalid"))
+        elif self._client is not None:
+            if not self._client.send_report(target, reason, detail):
+                self.toastRequested.emit(tr("kill_report_send_failed"))
+
+    def _on_report_received(self, report):
+        """房主视角：在聊天区显示收到的举报（其他玩家收不到）"""
+        if not isinstance(report, dict):
+            return
+        detail = str(report.get("detail") or "").strip()
+        key = "kill_report_notice_detail" if detail else "kill_report_notice"
+        text = tr(
+            key,
+            reporter=str(report.get("reporter_name") or
+                         tr("kill_room_player_role")),
+            target=report.get("target_seat"),
+            reason=self._report_reason_text(report.get("reason")),
+            detail=detail,
+        )
+        self._append_message(text, system=True)
+        self.toastRequested.emit(tr("kill_report_received_toast"))
+
+    def _on_report_ack(self, data):
+        """举报方视角：只给自己显示一条已提交提示"""
+        if not isinstance(data, dict) or not data.get("ok"):
+            return
+        text = tr(
+            "kill_report_sent",
+            seat=data.get("target"),
+            reason=self._report_reason_text(data.get("reason")),
+        )
+        self._append_message(text, system=True)
+        self.toastRequested.emit(text)
 
     # ---------- 加入申请（关闭自由加入时由房主确认） ----------
     def _on_join_requested(self, req_id):
@@ -1246,13 +1346,14 @@ class KillRoomView(QWidget):
             return
         name = str(msg.get("name") or tr("kill_room_player_role"))
         channel = "wolf" if msg.get("channel") == "wolf" else "public"
+        kind = "sticker" if msg.get("kind") == "sticker" else "text"
         try:
             seat = int(msg.get("seat") or 0)
         except (TypeError, ValueError):
             seat = 0
         self_msg = bool(seat and seat == self._you_seat)
         self._append_message(
-            text, sender=name, self_msg=self_msg, channel=channel)
+            text, sender=name, self_msg=self_msg, channel=channel, kind=kind)
 
     def _on_chat_rejected(self, code):
         """服务器拒绝了发言（夜晚禁言 / 已出局 / 频道限制等）"""
@@ -1367,6 +1468,7 @@ class KillRoomView(QWidget):
             self._apply_skip_style()
 
         self._apply_game_ui(game, private)
+        self._sync_turn_deadline(game)
         self._sync_chat_channel()
         self._update_action_controls()
         self._apply_vote_state(state.get("vote"))
@@ -1681,6 +1783,7 @@ class KillRoomView(QWidget):
         self._count_label.setStyleSheet(
             "color: #ffffff; background: transparent;"
         )
+        self._count_label.setToolTip(tr("kill_game_turn_timer_tip"))
         rl.addWidget(self._count_label)
 
         self._kill_title = QLabel("Kill", right)
@@ -1826,8 +1929,7 @@ class KillRoomView(QWidget):
         controls.setColumnStretch(2, 1)
 
         self._report_btn = ReportIconButton(tr("kill_report"), self)
-        self._report_btn.clicked.connect(
-            lambda: self.toastRequested.emit(tr("kill_report_wip")))
+        self._report_btn.clicked.connect(self.open_report_dialog)
         controls.addWidget(self._report_btn, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
 
         mic_col = QVBoxLayout()
@@ -1960,42 +2062,75 @@ class KillRoomView(QWidget):
                 tr("kill_room_you"), tr("kill_room_player_role"))
         # 其余座位保持等待加入状态
 
-    # ---------- 倒计时 ----------
+    # ---------- 倒计时（对局开始后显示当前步骤剩余时间） ----------
     def _start_countdown(self):
         self._count_timer = QTimer(self)
-        self._count_timer.setInterval(1000)
+        self._count_timer.setInterval(200)
         self._count_timer.timeout.connect(self._tick_countdown)
         self._count_timer.start()
         self._update_countdown()
 
     def _tick_countdown(self):
-        if self._remaining > 0:
-            self._remaining -= 1
-            self._update_countdown()
+        self._update_countdown()
+
+    def _sync_turn_deadline(self, game):
+        """按服务端下发的剩余秒数同步本步骤倒计时（未开局/已结束时停表）"""
+        deadline = None
+        total = 0
+        if isinstance(game, dict) and game.get("started") and not game.get(
+                "finished"):
+            try:
+                total = int(game.get("timeout_total") or 0)
+                left = float(game.get("timeout_left") or 0)
+            except (TypeError, ValueError):
+                total, left = 0, 0.0
+            if total > 0 and left > 0:
+                deadline = time.monotonic() + left
+        self._turn_total = total
+        self._turn_deadline = deadline
+        self._update_countdown()
 
     def _update_countdown(self):
         if self._count_label is None:
             return
-        m, s = divmod(max(0, self._remaining), 60)
+        deadline = self._turn_deadline
+        if deadline is None:
+            # 对局未开始 / 已结束：倒计时不运行
+            self._count_label.setText("10:00")
+            self._count_label.setStyleSheet(
+                "color: #ffffff; background: transparent;")
+            return
+        left = max(0.0, deadline - time.monotonic())
+        secs = int(math.ceil(left))
+        m, s = divmod(secs, 60)
         self._count_label.setText(f"{m:02d}:{s:02d}")
+        urgent = secs <= 5
+        self._count_label.setStyleSheet(
+            ("color: #ff9d95; background: transparent;" if urgent
+             else "color: #ffffff; background: transparent;"))
 
     # ---------- 聊天 ----------
     def _append_message(self, text, sender="", system=False, self_msg=False,
-                        channel="public"):
+                        channel="public", kind="text"):
         now = datetime.now().strftime("%H:%M")
         channel = "wolf" if (channel == "wolf" and not system) else "public"
+        kind = "sticker" if (kind == "sticker" and not system) else "text"
         self._messages.append({
             "time": now, "sender": sender, "text": text,
             "system": system, "self": self_msg, "channel": channel,
+            "kind": kind,
         })
         record_sender = ("系统" if system else (
             tr("kill_room_you") if self_msg else sender))
         if channel == "wolf":
             record_sender = f"[{tr('kill_chat_channel_wolf')}] {record_sender}"
+        record_text = text
+        if kind == "sticker" and str(text).startswith("img:"):
+            record_text = f"[{tr('kill_emoji_tip')}]"
         self._record_messages.append({
             "time": datetime.now().strftime("%H:%M:%S"),
             "sender": record_sender,
-            "text": text,
+            "text": record_text,
         })
 
         row_host = QWidget(self._chat_host)
@@ -2036,30 +2171,52 @@ class KillRoomView(QWidget):
                 (f"color: {theme.SUBTLE}; font-size: 10px;"
                  " background: transparent;")
             )
-            bubble = QLabel(text, row_host)
-            bubble.setWordWrap(True)
-            bubble.setMaximumWidth(320)
-            bubble.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            if channel == "wolf":
-                bub_bg = "#a81f28" if self_msg else "rgba(168, 31, 40, 18)"
-                bub_fg = "#ffffff" if self_msg else "#8a1f28"
-                bub_border = ("none" if self_msg
-                              else "1px solid rgba(168, 31, 40, 60)")
+            if kind == "sticker":
+                # 表情包：不画气泡，直接以 120px 大图 / 56px 大号表情展示
+                bubble = QLabel(row_host)
+                bubble.setStyleSheet(
+                    "background: transparent; border: none; padding: 0;")
+                bubble.setAlignment(Qt.AlignRight if self_msg else Qt.AlignLeft)
+                img_path = _sticker_image_path(text)
+                pix = QPixmap(img_path) if img_path else QPixmap()
+                if not pix.isNull():
+                    pix = pix.scaled(
+                        _STICKER_MAX_PX, _STICKER_MAX_PX,
+                        Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    bubble.setPixmap(pix)
+                    bubble.setFixedSize(pix.size())
+                else:
+                    shown = ("🖼" if str(text).startswith("img:")
+                             else str(text))
+                    bubble.setText(shown)
+                    bubble.setStyleSheet(
+                        "background: transparent; border: none;"
+                        " font-size: 56px; padding: 0 2px;")
             else:
-                bub_bg = theme.ACCENT if self_msg else theme.TILE_BG
-                bub_fg = "#ffffff" if self_msg else theme.INK
-                bub_border = ("none" if self_msg
-                              else f"1px solid {theme.CARD_BORDER_SOFT}")
-            bubble.setStyleSheet(f"""
-                QLabel {{
-                    background: {bub_bg};
-                    color: {bub_fg};
-                    border: {bub_border};
-                    border-radius: 10px;
-                    padding: 6px 10px;
-                    font-size: 13px;
-                }}
-            """)
+                bubble = QLabel(text, row_host)
+                bubble.setWordWrap(True)
+                bubble.setMaximumWidth(320)
+                bubble.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                if channel == "wolf":
+                    bub_bg = "#a81f28" if self_msg else "rgba(168, 31, 40, 18)"
+                    bub_fg = "#ffffff" if self_msg else "#8a1f28"
+                    bub_border = ("none" if self_msg
+                                  else "1px solid rgba(168, 31, 40, 60)")
+                else:
+                    bub_bg = theme.ACCENT if self_msg else theme.TILE_BG
+                    bub_fg = "#ffffff" if self_msg else theme.INK
+                    bub_border = ("none" if self_msg
+                                  else f"1px solid {theme.CARD_BORDER_SOFT}")
+                bubble.setStyleSheet(f"""
+                    QLabel {{
+                        background: {bub_bg};
+                        color: {bub_fg};
+                        border: {bub_border};
+                        border-radius: 10px;
+                        padding: 6px 10px;
+                        font-size: 13px;
+                    }}
+                """)
             if self_msg:
                 bubble.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 col.addWidget(title)
@@ -2091,22 +2248,22 @@ class KillRoomView(QWidget):
         if self._send_text(text):
             self._input.clear()
 
-    def _send_text(self, text):
-        """发送当前频道消息；成功返回 True（回显由服务端统一广播）"""
+    def _send_text(self, text, kind="text"):
+        """发送当前频道消息 / 表情（kind="sticker"）；成功返回 True（回显由服务端统一广播）"""
         text = str(text or "").strip()
         if not text:
             return False
         channel = self._chat_channel
-        self._last_sent_text = text
+        self._last_sent_text = text if kind == "text" else ""
         if self._server is not None:
             ok, code = self._server.send_chat(
-                1, text, channel, name=self._host_name)
+                1, text, channel, name=self._host_name, kind=kind)
             if not ok:
                 self.toastRequested.emit(self._chat_reject_text(code))
                 return False
             return True
         if self._client is not None:
-            if not self._client.send_chat(text, channel):
+            if not self._client.send_chat(text, channel, kind):
                 self.toastRequested.emit(tr("kill_chat_send_failed"))
                 return False
             return True
@@ -2209,23 +2366,45 @@ class KillRoomView(QWidget):
         grid = QGridLayout(popup)
         grid.setContentsMargins(8, 8, 8, 8)
         grid.setSpacing(4)
-        for i, e in enumerate(self.EMOJIS):
-            btn = QPushButton(e, popup)
-            btn.setFixedSize(38, 38)
+        # 自定义表情包图片（assets/stickers/*.png 等）优先，其次是内置大号表情
+        items = []
+        for name in _list_sticker_images():
+            items.append(("img", f"img:{name}",
+                          os.path.join(_sticker_dir(), name)))
+        for e in self.EMOJIS:
+            items.append(("emoji", e, ""))
+        cols = 6
+        for i, (kind, token, path) in enumerate(items):
+            btn = QPushButton(popup)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: transparent;
-                    border: none;
-                    border-radius: 8px;
-                    font-size: 20px;
-                }}
-                QPushButton:hover {{ background: {theme.ACCENT_SOFT}; }}
-            """)
+            if kind == "img":
+                btn.setIcon(QIcon(path))
+                btn.setIconSize(QSize(46, 46))
+                btn.setFixedSize(56, 56)
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background: transparent;
+                        border: none;
+                        border-radius: 10px;
+                    }}
+                    QPushButton:hover {{ background: {theme.ACCENT_SOFT}; }}
+                """)
+            else:
+                btn.setText(token)
+                btn.setFixedSize(46, 46)
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background: transparent;
+                        border: none;
+                        border-radius: 8px;
+                        font-size: 28px;
+                    }}
+                    QPushButton:hover {{ background: {theme.ACCENT_SOFT}; }}
+                """)
             btn.clicked.connect(
-                lambda _=False, em=e: self._pick_emoji(em))
-            grid.addWidget(btn, i // 6, i % 6)
+                lambda _=False, tk=token: self._pick_emoji(tk))
+            grid.addWidget(btn, i // cols, i % cols)
         popup.adjustSize()
         self._emoji_popup = popup
         origin = self._emoji_btn.mapToGlobal(QPoint(0, 0))
@@ -2241,7 +2420,7 @@ class KillRoomView(QWidget):
         except RuntimeError:
             pass
         self._emoji_popup = None
-        self._send_text(emoji)
+        self._send_text(emoji, kind="sticker")
 
     # ---------- 当前步骤 / Log 记录 ----------
     def _apply_skip_style(self):
@@ -2594,6 +2773,8 @@ class KillRoomView(QWidget):
                 self._server.state_changed.disconnect(self._on_server_state)
                 self._server.chat_received.disconnect(self._on_server_chat)
                 self._server.join_requested.disconnect(self._on_join_requested)
+                self._server.report_received.disconnect(
+                    self._on_report_received)
         except (RuntimeError, TypeError):
             pass
         try:
@@ -2601,6 +2782,7 @@ class KillRoomView(QWidget):
                 self._client.roomState.disconnect(self._on_client_state)
                 self._client.chatMessage.disconnect(self._on_client_chat)
                 self._client.chatRejected.disconnect(self._on_chat_rejected)
+                self._client.reportAck.disconnect(self._on_report_ack)
                 self._client.kicked.disconnect(self._on_client_kicked)
         except (RuntimeError, TypeError):
             pass

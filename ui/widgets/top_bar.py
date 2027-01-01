@@ -85,10 +85,33 @@ class TopBar(QWidget):
         right_lay = QHBoxLayout(right_box)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(10)
+        # 隐藏的开发者入口：只有 --dev 启动时才显示
+        self.btn_dev = QPushButton("DEV", right_box)
+        self.btn_dev.setFixedHeight(26)
+        self.btn_dev.setMinimumWidth(46)
+        self.btn_dev.setCursor(Qt.PointingHandCursor)
+        self.btn_dev.setFocusPolicy(Qt.NoFocus)
+        self.btn_dev.setAutoDefault(False)
+        self.btn_dev.setToolTip(tr("dev_tools_tip"))
+        self.btn_dev.setStyleSheet("""
+            QPushButton {
+                background: rgba(224, 160, 48, 30);
+                border: 1px solid rgba(224, 160, 48, 115);
+                border-radius: 13px;
+                color: #ffd27a;
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0 10px;
+            }
+            QPushButton:hover { background: rgba(224, 160, 48, 58); }
+            QPushButton:pressed { background: rgba(224, 160, 48, 90); }
+        """)
+        self.btn_dev.hide()
         self.btn_settings = IconButton("settings", tr("topbar_settings"))
         self.btn_minimize = IconButton("minimize", tr("topbar_minimize"))
         self.btn_maximize = IconButton("maximize", tr("topbar_maximize"))
         self.btn_exit = IconButton("exit", tr("topbar_exit"), danger=True)
+        right_lay.addWidget(self.btn_dev)
         right_lay.addWidget(self.btn_settings)
         right_lay.addWidget(self.btn_minimize)
         right_lay.addWidget(self.btn_maximize)

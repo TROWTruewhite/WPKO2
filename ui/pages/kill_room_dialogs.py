@@ -17,6 +17,7 @@ from ..constants import (
     SCROLL_STYLE,
 )
 from .. import theme
+from ..widgets.flow_layout import FlowLayout
 from ..widgets.modal_overlay import _ModalOverlay
 from ..widgets.board_rules_dialog import (
     BoardRulesDialog, describe_vote_rules, count_role_overrides,
@@ -442,6 +443,157 @@ class ManageRoomDialog(_ModalOverlay):
             "kicked": sorted(self._kicked),
             "blacklist": copy.deepcopy(self._blacklist),
         }
+        self.accept()
+
+    def get_result(self):
+        return self._result
+
+
+# ==================== 举报玩家 ====================
+REPORT_REASON_KEYS = (
+    ("cheat", "kill_report_reason_cheat"),
+    ("profanity", "kill_report_reason_profanity"),
+    ("afk", "kill_report_reason_afk"),
+    ("grief", "kill_report_reason_grief"),
+    ("other", "kill_report_reason_other"),
+)
+
+
+class ReportDialog(_ModalOverlay):
+    """举报玩家：选择被举报玩家 + 理由（可补充说明）"""
+
+    def __init__(self, parent, players=None, self_seat=1):
+        try:
+            self_seat = int(self_seat)
+        except (TypeError, ValueError):
+            self_seat = 1
+        self._players = []
+        for p in players or []:
+            if not isinstance(p, dict) or not p.get("occupied"):
+                continue
+            try:
+                seat = int(p.get("seat") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= seat <= 12) or seat == self_seat:
+                continue
+            self._players.append({"seat": seat, "name": str(p.get("name") or "")})
+        self._target = None
+        self._reason = None
+        self._target_btns = {}
+        self._reason_btns = {}
+        self._result = None
+        super().__init__(parent, card_width=500)
+        self._build()
+
+    def _build(self):
+        lay = QVBoxLayout(self._card)
+        lay.setContentsMargins(26, 20, 26, 20)
+        lay.setSpacing(10)
+
+        title = QLabel(tr("kill_report_title"))
+        title.setStyleSheet(theme.TITLE_QSS)
+        lay.addWidget(title)
+
+        lay.addWidget(self._section_label(tr("kill_report_target")))
+        if not self._players:
+            empty = QLabel(tr("kill_report_none_players"))
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setStyleSheet(
+                f"color: {theme.SUBTLE}; font-size: 13px; padding: 16px 0;"
+                " background: transparent;"
+            )
+            lay.addWidget(empty)
+        else:
+            host = QWidget(self._card)
+            host.setStyleSheet("background: transparent;")
+            flow = FlowLayout(host, 0, 6, 6)
+            for p in self._players:
+                text = f"{p['seat']} 号 · {p['name']}"
+                btn = self._make_chip(text)
+                btn.clicked.connect(
+                    lambda _=False, s=p["seat"]: self._select_target(s))
+                flow.addWidget(btn)
+                self._target_btns[p["seat"]] = btn
+            lay.addWidget(host)
+
+        lay.addWidget(self._section_label(tr("kill_report_reason")))
+        r_host = QWidget(self._card)
+        r_host.setStyleSheet("background: transparent;")
+        r_flow = FlowLayout(r_host, 0, 6, 6)
+        for code, key in REPORT_REASON_KEYS:
+            btn = self._make_chip(tr(key))
+            btn.clicked.connect(
+                lambda _=False, c=code: self._select_reason(c))
+            r_flow.addWidget(btn)
+            self._reason_btns[code] = btn
+        lay.addWidget(r_host)
+
+        self._detail_edit = QLineEdit(self._card)
+        self._detail_edit.setFixedHeight(36)
+        self._detail_edit.setMaxLength(100)
+        self._detail_edit.setPlaceholderText(tr("kill_report_detail_ph"))
+        self._detail_edit.setStyleSheet(LINE_EDIT_QSS)
+        lay.addWidget(self._detail_edit)
+
+        self._error = QLabel("")
+        self._error.setWordWrap(True)
+        self._error.setStyleSheet(
+            f"color: {theme.DANGER}; font-size: 12px; background: transparent;"
+        )
+        self._error.setVisible(False)
+        lay.addWidget(self._error)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        btns.addStretch(1)
+        cancel = _make_btn(tr("editor_cancel"), primary=False)
+        cancel.clicked.connect(self.reject)
+        submit = _make_btn(tr("kill_report_submit"))
+        submit.setEnabled(bool(self._players))
+        submit.clicked.connect(self._on_submit)
+        btns.addWidget(cancel)
+        btns.addWidget(submit)
+        lay.addLayout(btns)
+
+    def _section_label(self, text):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(theme.SECTION_MUTED_QSS)
+        return lbl
+
+    def _make_chip(self, text):
+        btn = QPushButton(text)
+        btn.setCheckable(True)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedHeight(28)
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setStyleSheet(theme.CHIP_QSS)
+        return btn
+
+    def _select_target(self, seat):
+        # 单选：再次点击已选项保持选中
+        for s, btn in self._target_btns.items():
+            btn.setChecked(s == seat)
+        self._target = seat
+        self._clear_error()
+
+    def _select_reason(self, code):
+        for c, btn in self._reason_btns.items():
+            btn.setChecked(c == code)
+        self._reason = code
+        self._clear_error()
+
+    def _clear_error(self, *_):
+        if self._error.isVisible():
+            self._error.setVisible(False)
+
+    def _on_submit(self):
+        if self._target is None or self._reason is None:
+            self._error.setText(tr("kill_report_invalid"))
+            self._error.setVisible(True)
+            return
+        detail = self._detail_edit.text().strip()[:100]
+        self._result = (self._target, self._reason, detail)
         self.accept()
 
     def get_result(self):

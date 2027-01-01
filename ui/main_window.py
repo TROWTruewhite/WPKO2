@@ -13,6 +13,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QPainter, QPen, QLinearGradient, QFont, QCloseEvent,
+    QShortcut, QKeySequence,
 )
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QDialog,
@@ -829,10 +830,16 @@ class PlaceholderPage(QWidget):
 
 # ==================== 主窗口 ====================
 class MainWindow(QWidget):
-    def __init__(self, auto_join=None, auto_host_port=None):
+    def __init__(self, auto_join=None, auto_host_port=None, auto_board="",
+                 auto_start=False, geometry_override=None, dev_mode=False):
         super().__init__()
         self._auto_join = auto_join          # (ip, port) 或 None
         self._auto_host_port = auto_host_port
+        self._auto_board = str(auto_board or "").strip()
+        self._auto_start = bool(auto_start)
+        self._cli_geometry = dict(geometry_override or {})
+        self._dev_mode = bool(dev_mode)
+        self._dev_shortcut = None
         self._settings = load_config()
         self._confirm_exit = self._settings.get("confirm_exit", True) is not False
         self._always_on_top = self._settings.get("always_on_top") is True
@@ -844,7 +851,9 @@ class MainWindow(QWidget):
         if self._always_on_top:
             flags |= Qt.WindowStaysOnTopHint
         self.setWindowFlags(flags)
-        self.resize(1280, 800)
+        self.resize(
+            int(self._cli_geometry.get("width") or 1280),
+            int(self._cli_geometry.get("height") or 800))
         self.setMinimumSize(1040, 700)
 
         self._font_family = pick_font(FONT_CANDIDATES, "sans-serif")
@@ -876,6 +885,36 @@ class MainWindow(QWidget):
         self.main_page = self._build_main_page()
         self.stack.addWidget(self.main_page)
         self._pages: dict[str, QWidget] = {}
+        self._setup_dev_mode()
+
+    # ---------- 隐藏的开发者模式（仅启动参数 --dev / --developer 开启） ----------
+    def _setup_dev_mode(self):
+        if not self._dev_mode or self.topbar is None:
+            return
+        self.topbar.btn_dev.show()
+        self.topbar.btn_dev.clicked.connect(self._open_dev_tools)
+        try:
+            sc = QShortcut(QKeySequence("Ctrl+Shift+D"), self)
+            sc.setContext(Qt.ApplicationShortcut)
+            sc.activated.connect(self._open_dev_tools)
+            self._dev_shortcut = sc
+        except (RuntimeError, TypeError):
+            pass
+
+    def _open_dev_tools(self):
+        if not self._dev_mode:
+            return
+        from .widgets.dev_tools_dialog import DevToolsDialog
+        user = account_session.current_user()
+        nickname = str(getattr(user, "nickname", "") or "")
+        if nickname:
+            nickname = f"{nickname}（{getattr(user, 'provider', '')}）"
+        info = {"args": list(sys.argv[1:]), "account": nickname}
+        try:
+            dlg = DevToolsDialog(self, info=info)
+            dlg.exec()
+        except RuntimeError:
+            pass
 
     def _build_main_page(self) -> QWidget:
         page = QWidget()
@@ -968,10 +1007,13 @@ class MainWindow(QWidget):
         return page
 
     def _update_window_title(self):
-        """窗口标题：WPKO2 - 当前账号昵称（未登录时只显示 WPKO2）"""
+        """窗口标题：WPKO2 - 当前账号昵称（未登录时只显示 WPKO2；开发者模式追加 [DEV]）"""
         user = account_session.current_user()
         name = str(getattr(user, "nickname", "") or "").strip()
-        self.setWindowTitle(f"WPKO2 - {name}" if name else "WPKO2")
+        title = f"WPKO2 - {name}" if name else "WPKO2"
+        if self._dev_mode:
+            title += " [DEV]"
+        self.setWindowTitle(title)
 
     # ---------- 窗口状态：恢复 / 保存 / 首次显示定位 ----------
     @staticmethod
@@ -984,6 +1026,16 @@ class MainWindow(QWidget):
         return False
 
     def _restore_window_state(self):
+        if self._cli_geometry:
+            # 命令行显式指定了窗口位置 / 尺寸 / 最大化：本次不读配置，也不回写配置
+            if "x" in self._cli_geometry and "y" in self._cli_geometry:
+                self.setGeometry(
+                    int(self._cli_geometry["x"]), int(self._cli_geometry["y"]),
+                    self.width(), self.height())
+                self._restored_geometry = True
+            if self._cli_geometry.get("maximized"):
+                self._launch_maximized = True
+            return
         if not self._remember_window:
             return
         rect = None
@@ -1000,6 +1052,8 @@ class MainWindow(QWidget):
             self._launch_maximized = True
 
     def _save_window_state(self):
+        if self._cli_geometry:
+            return
         if not self._remember_window:
             return
         try:
@@ -1059,16 +1113,78 @@ class MainWindow(QWidget):
         if self._auto_host_port:
             page.show_view(page.VIEW_CREATE)
             cp = page.create_page
+            if self._auto_board:
+                cp._reload_boards()
+                selected = None
+                raw = self._auto_board.strip()
+                if raw.isdigit():
+                    idx = int(raw) - 1
+                    if 0 <= idx < len(cp._boards):
+                        selected = cp._boards[idx]
+                if selected is None:
+                    for b in cp._boards:
+                        if (str(b.get("name") or "").strip().casefold()
+                                == raw.casefold()):
+                            selected = b
+                            break
+                if selected is not None:
+                    cp._board = copy.deepcopy(selected)
+                    cp._refresh_board_box()
+                else:
+                    log.warning("--auto-board 未找到板子：%s", raw)
             if not cp._name_edit.text().strip():
                 cp._name_edit.setText(tr("auto_test_room_name"))
             cp._port_edit.setText(str(self._auto_host_port))
             cp._on_create_clicked()
+            if self._auto_start:
+                QTimer.singleShot(300, lambda: self._wait_auto_start(page, 0))
             return
         if self._auto_join:
             ip, port = self._auto_join
             page.show_view(page.VIEW_JOIN)
             deadline = time.monotonic() + 30.0
             self._auto_join_retry(page, ip, port, deadline)
+
+    def _wait_auto_start(self, page, attempts=0):
+        """--auto-start：等房间人数刚好达到板子人数时自动开始对局"""
+        try:
+            view = getattr(page, "_room_view", None)
+            if (view is None
+                    or not getattr(page, "_room_is_host", False)):
+                if attempts < 100:
+                    QTimer.singleShot(
+                        200, lambda: self._wait_auto_start(page, attempts + 1))
+                return
+            srv = view._server
+            if srv is None or not srv.is_running:
+                return
+            if getattr(srv, "_game_started", False):
+                return
+            board = srv.board
+            need = 0
+            if isinstance(board, dict):
+                for entry in board.get("roles") or []:
+                    if isinstance(entry, dict):
+                        try:
+                            need += int(entry.get("count", 0) or 0)
+                        except (TypeError, ValueError):
+                            pass
+            if need <= 0:
+                return
+            have = 1 + int(srv.player_count)
+            if have == need:
+                log.info("自动开始对局：%d 人 / 板子 %d 人", have, need)
+                view.start_game()
+                return
+            if have > need:
+                log.warning(
+                    "自动开始对局取消：房间 %d 人超过板子 %d 人", have, need)
+                return
+            if attempts < 1200:
+                QTimer.singleShot(
+                    500, lambda: self._wait_auto_start(page, attempts + 1))
+        except RuntimeError:
+            return
 
     def _auto_join_retry(self, page, ip, port, deadline):
         """自动加入：房主还没开好房时每隔一会儿重试，直到成功或超时"""

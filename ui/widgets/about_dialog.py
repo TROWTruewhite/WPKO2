@@ -26,7 +26,7 @@ class AboutDialog(_ModalOverlay):
     APP_NAME = "WPKO2"
     APP_SUBTITLE = ("Werewolves · Personal · Kits · Only  &  "
                     "Wolf · People · Kill · Online")
-    APP_VERSION = "Beta 0.5"
+    APP_VERSION = "b0.6.2.1"
     APP_REPO = "https://github.com/TROWTruewhite/WPKO2"
     APP_LICENSE = "MIT License"
     AUTHOR_NAME = "True_white_"

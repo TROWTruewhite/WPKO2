@@ -137,13 +137,36 @@ def make_join(pin="", name=""):
     }
 
 
-def make_chat(text, channel="public"):
+def make_chat(text, channel="public", kind="text"):
     return {
         "magic": MAGIC,
         "type": "chat",
         "version": PROTOCOL_VERSION,
         "text": str(text or ""),
         "channel": str(channel or "public"),
+        "kind": str(kind or "text"),
+    }
+
+
+def make_report(target, reason, detail=""):
+    return {
+        "magic": MAGIC,
+        "type": "report",
+        "version": PROTOCOL_VERSION,
+        "target": int(target),
+        "reason": str(reason or "other"),
+        "detail": str(detail or "")[:100],
+    }
+
+
+def make_report_ack(target, reason, ok=True):
+    return {
+        "magic": MAGIC,
+        "type": "report_ack",
+        "version": PROTOCOL_VERSION,
+        "target": int(target),
+        "reason": str(reason or "other"),
+        "ok": bool(ok),
     }
 
 
@@ -175,7 +198,7 @@ def make_room_state(room):
 
 
 def make_chat_message(text, name="", seat=0, system=False, time_text="",
-                      channel="public"):
+                      channel="public", kind="text"):
     return {
         "magic": MAGIC,
         "type": "chat",
@@ -186,6 +209,7 @@ def make_chat_message(text, name="", seat=0, system=False, time_text="",
         "system": bool(system),
         "time": str(time_text or ""),
         "channel": str(channel or "public"),
+        "kind": "sticker" if (kind == "sticker" and not system) else "text",
     }
 
 
